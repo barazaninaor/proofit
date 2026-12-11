@@ -1,0 +1,44 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+
+:root {
+  font-family: 'Inter', 'Segoe UI', sans-serif;
+  color: #eef4f6;
+  background: #070a0c;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-weight: 400;
+  --bg: #070b13;
+  --panel: #0b1321;
+  --panel-raised: #101c30;
+  --border: #20314d;
+  --muted: #96a4b8;
+  --soft: #aab6bb;
+  --text: #eef4f6;
+  --cyan: #82b4ff;
+  --blue: #245bc0;
+  --green: #27cfb2;
+  --red: #ef6c79;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  min-width: 360px;
+  min-height: 100vh;
+  margin: 0;
+  background:
+    radial-gradient(ellipse at 50% -23%, rgba(27, 66, 126, 0.24), transparent 49%),
+    var(--bg);
+}
+
+button, input, select, textarea { font: inherit; }
+button { color: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid rgba(93, 150, 236, .8);
+  outline-offset: 2px;
+}
+
+::selection { color: #061012; background: var(--cyan); }

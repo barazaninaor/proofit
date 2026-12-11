@@ -1,0 +1,80 @@
+criteria:
+  price_below_usd: 10
+  average_volume_3m_min: 250000
+  short_percent_float_watch: 10
+  float_shares_watch: 50000000
+  float_shares_high_risk: 10000000
+  year_range_ratio_watch: 2
+  market_cap:
+    mega_min: 100000000000
+    large_min: 10000000000
+    medium_min: 2000000000
+    small_min: 250000000
+  max_filter_options:
+    float_shares: [50000000, 30000000, 10000000]
+
+indicators:
+  moving_average_periods: [50, 200]
+  trend_short_period: 50
+  trend_long_period: 200
+  atr_period: 14
+  support_resistance_period: 20
+  average_volume_period: 63
+  chart_history_period: 252
+
+watchlist:
+  - NVDA
+  - PLTR
+  - TSLA
+  - MU
+  - AMD
+  - AMZN
+  - ABNB
+  - CAT
+  - WOLF
+  - UPST
+  - CRWV
+  - CRCL
+
+course_watchlist:
+  - BIDU
+  - MU
+  - PLTR
+  - SNDK
+  - ABNB
+  - UMAC
+  - TWLO
+  - AMZN
+  - CAT
+  - WOLF
+  - ABCL
+  - HAE
+  - SPCE
+  - SPCX
+  - ARRY
+  - CRCL
+  - KRMN
+  - UPST
+  - CRWV
+  - QNT
+  - ARXS
+
+market_benchmarks:
+  market: SPY
+  sectors:
+    Communication Services: XLC
+    Consumer Cyclical: XLY
+    Consumer Defensive: XLP
+    Energy: XLE
+    Financial Services: XLF
+    Healthcare: XLV
+    Industrials: XLI
+    Basic Materials: XLB
+    Real Estate: XLRE
+    Technology: XLK
+    Utilities: XLU
+
+cache:
+  stock_seconds: 900
+  symbols_seconds: 86400
+  fallback_symbols_seconds: 300
