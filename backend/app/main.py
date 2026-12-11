@@ -12,16 +12,16 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from backend.app.cache import SQLiteCache
-from backend.app.gemini_analysis import (
+from app.cache import SQLiteCache
+from app.gemini_analysis import (
     CourseMaterialError,
     GeminiAnalysisError,
     GeminiNotConfigured,
     generate_stock_analysis,
     gemini_configuration,
 )
-from backend.app.provider import DataProviderError, YFinanceProvider
-from backend.app.rules import analyze_stock, complete_weekly_candles, matches_screener
+from app.provider import DataProviderError, YFinanceProvider
+from app.rules import analyze_stock, complete_weekly_candles, matches_screener
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
