@@ -29,18 +29,16 @@ Open the Vite URL (normally `http://localhost:5173`). The API is available at
 Configure the Render web service to use Python 3.11, build with
 `pip install -r requirements.txt`, and start with
 `uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT` from the repository
-root. Set `DATABASE_URL` to the Neon connection string and `FRONTEND_ORIGINS`
-to include `https://barazaninaor.github.io`; the cache and weekly short-interest
-tables are created automatically. Set `GEMINI_API_KEY` in Render's environment
-if Gemini analysis is required. Do not put database URLs or API keys in GitHub
-files.
+root. If the Render root directory is `backend`, use
+`pip install -r ../requirements.txt` and
+`uvicorn app.main:app --host 0.0.0.0 --port $PORT`. Set `DATABASE_URL` to the
+Neon connection string; the cache and weekly short-interest tables are created
+automatically. Set `GEMINI_API_KEY` in Render's environment if Gemini analysis
+is required. Do not put database URLs or API keys in GitHub files.
 
-To connect GitHub Pages to the API, add a GitHub Actions repository variable
-named `PROOFIT_API_URL` containing the Render service's public base URL (for
-example, `https://your-service.onrender.com`). The Pages workflow will switch
-from preview mode to live API mode on its next run. Until then, Pages remains a
-frontend preview. Render's free service may sleep between requests; Neon keeps
-the database data persistent.
+GitHub Pages is configured to call
+`https://proofit-backend.onrender.com`. Render's free service may sleep between
+requests; Neon keeps the database data persistent.
 
 ## Gemini analysis (optional)
 

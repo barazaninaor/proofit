@@ -19,8 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VITE_BASE_PATH: /proofit/
-      VITE_API_URL: ${{ vars.PROOFIT_API_URL }}
-      VITE_STATIC_PREVIEW: ${{ vars.PROOFIT_API_URL == '' }}
+      VITE_API_URL: https://proofit-backend.onrender.com
+      VITE_STATIC_PREVIEW: 'false'
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
