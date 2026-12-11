@@ -64,11 +64,13 @@ market facts unavailable. Without a key, the rest of the site still works.
 
 ## GitHub Pages preview
 
-The `main` branch deploys a static React preview to
-`https://barazaninaor.github.io/proofit/`. In the repository settings, enable
-Pages with **GitHub Actions** as the source. GitHub Pages does not run FastAPI;
-stock data, screening, and Gemini analysis require the backend and are
-unavailable in the Pages preview. Run the app locally for those features.
+The `Deploy frontend preview to GitHub Pages` workflow builds the React app and
+deploys it to `https://barazaninaor.github.io/proofit/`. In the repository
+settings, Pages must use **GitHub Actions** as its source. After changing that
+setting, run the workflow once from the Actions tab to publish the current
+build. GitHub Pages does not run FastAPI; stock data, screening, and Gemini
+analysis require the backend. Run the app locally if those features are
+unavailable in the Pages preview.
 
 To confirm which Yahoo Finance fields are actually returned, run
 `py -3.11 backend/scripts/validate_data_sources.py`.
