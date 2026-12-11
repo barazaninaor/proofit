@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,16 +13,16 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from app.cache import SQLiteCache
-from app.gemini_analysis import (
+from .cache import CacheStore, PostgresCache, SQLiteCache
+from .gemini_analysis import (
     CourseMaterialError,
     GeminiAnalysisError,
     GeminiNotConfigured,
     generate_stock_analysis,
     gemini_configuration,
 )
-from app.provider import DataProviderError, YFinanceProvider
-from app.rules import analyze_stock, complete_weekly_candles, matches_screener
+from .provider import DataProviderError, YFinanceProvider
+from .rules import analyze_stock, complete_weekly_candles, matches_screener
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,7 +31,12 @@ CONFIG_PATH = ROOT / "backend" / "config" / "rules.yaml"
 with CONFIG_PATH.open(encoding="utf-8") as file:
     CONFIG: dict[str, Any] = yaml.safe_load(file)
 
-cache = SQLiteCache(ROOT / "backend" / "data" / "market_cache.sqlite3")
+database_url = os.getenv("DATABASE_URL", "").strip()
+cache: CacheStore = (
+    PostgresCache(database_url)
+    if database_url
+    else SQLiteCache(ROOT / "backend" / "data" / "market_cache.sqlite3")
+)
 provider = YFinanceProvider(
     cache,
     stock_ttl=int(CONFIG["cache"]["stock_seconds"]),
@@ -39,9 +45,19 @@ provider = YFinanceProvider(
 )
 
 app = FastAPI(title="Proofit Stock Screener API", version="0.1.0")
+cors_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://barazaninaor.github.io",
+]
+cors_origins.extend(
+    origin.strip().rstrip("/")
+    for origin in os.getenv("FRONTEND_ORIGINS", "").split(",")
+    if origin.strip()
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=list(dict.fromkeys(cors_origins)),
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )

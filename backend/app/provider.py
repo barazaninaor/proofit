@@ -11,7 +11,7 @@ import pandas as pd
 import yfinance as yf
 import yaml
 
-from backend.app.cache import SQLiteCache
+from .cache import CacheStore
 
 LOGGER = logging.getLogger(__name__)
 NEW_YORK = ZoneInfo("America/New_York")
@@ -66,7 +66,7 @@ def _serialize_history(history: pd.DataFrame) -> list[dict[str, Any]]:
 class YFinanceProvider:
     def __init__(
         self,
-        cache: SQLiteCache,
+        cache: CacheStore,
         stock_ttl: int,
         symbols_ttl: int,
         fallback_symbols_ttl: int,

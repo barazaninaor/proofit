@@ -88,6 +88,9 @@ const defaultFilters: ScreenerFilters = {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (STATIC_PREVIEW) {
+    throw new Error('The backend API URL has not been configured for this Pages preview.')
+  }
   const response = await fetch(`${API_URL}${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...init?.headers },

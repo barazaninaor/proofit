@@ -24,6 +24,24 @@ npm.cmd run dev
 Open the Vite URL (normally `http://localhost:5173`). The API is available at
 `http://127.0.0.1:8000`; its OpenAPI page is at `http://127.0.0.1:8000/docs`.
 
+## Render API with Neon
+
+Configure the Render web service to use Python 3.11, build with
+`pip install -r requirements.txt`, and start with
+`uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT` from the repository
+root. Set `DATABASE_URL` to the Neon connection string and `FRONTEND_ORIGINS`
+to include `https://barazaninaor.github.io`; the cache and weekly short-interest
+tables are created automatically. Set `GEMINI_API_KEY` in Render's environment
+if Gemini analysis is required. Do not put database URLs or API keys in GitHub
+files.
+
+To connect GitHub Pages to the API, add a GitHub Actions repository variable
+named `PROOFIT_API_URL` containing the Render service's public base URL (for
+example, `https://your-service.onrender.com`). The Pages workflow will switch
+from preview mode to live API mode on its next run. Until then, Pages remains a
+frontend preview. Render's free service may sleep between requests; Neon keeps
+the database data persistent.
+
 ## Gemini analysis (optional)
 
 Copy `.env.example` to `.env` and add a Gemini API key to `GEMINI_API_KEY`.
@@ -62,8 +80,8 @@ To confirm which Yahoo Finance fields are actually returned, run
 - Yahoo Finance via `yfinance` is the initial, unofficial data provider. It may
   throttle requests and some company, event, or short-interest fields are
   unavailable for certain symbols.
-- SQLite caches provider responses locally and records weekly short-interest
-  snapshots from the first successful fetch.
+- SQLite is used locally unless `DATABASE_URL` is set; hosted deployments use
+  PostgreSQL for provider caches and weekly short-interest snapshots.
 - Analysis and scans use completed daily candles only. Weekly charts use
   completed weekly candles; weekly is the default view.
 - The chart follows the course's SMA preference, displays volume bars, relative
