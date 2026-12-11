@@ -64,25 +64,20 @@ export interface StockReport {
     atr_period: number
     support_resistance_period: number
     average_volume_period: number
-    chart_history_period: number
+    fibonacci_retracement_levels: number[]
   }
   trailing_pe: number | null
   forward_pe: number | null
   target_mean_price: number | null
+  market_correlation: number | null
+  sector_correlation: number | null
+  revenue_growth_yoy: number | null
+  earnings_growth_yoy: number | null
+  average_earnings_reaction: number | null
+  maximum_portfolio_allocation_percent: number | null
   history: Candle[]
   weekly_history: Candle[]
   warnings: string[]
   analysis_sections: AnalysisSection[]
   match_reasons?: string[]
-}
-
-export interface ScreenerFilters {
-  price_mode: 'any' | 'below' | 'above'
-  price_threshold: number
-  market_cap_bucket: string
-  min_average_volume: number | ''
-  min_short_percent: number | ''
-  max_float_shares: number | ''
-  min_year_range_ratio: number | ''
-  trend: string
 }

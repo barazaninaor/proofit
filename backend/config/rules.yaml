@@ -20,7 +20,7 @@ indicators:
   atr_period: 14
   support_resistance_period: 20
   average_volume_period: 63
-  chart_history_period: 252
+  fibonacci_retracement_levels: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]
 
 watchlist:
   - NVDA
@@ -36,7 +36,7 @@ watchlist:
   - CRWV
   - CRCL
 
-course_watchlist:
+reference_watchlist:
   - BIDU
   - MU
   - PLTR
@@ -59,8 +59,20 @@ course_watchlist:
   - QNT
   - ARXS
 
+market_movers:
+  universe_filter: idx_sp500
+  universe_label: S&P 500
+  minimum_constituents: 450
+  history_period: 6mo
+  history_batch_size: 50
+  min_daily_move_percent: 5
+  min_relative_volume: 1.0
+
 market_benchmarks:
   market: SPY
+  industries:
+    Semiconductors: SMH
+    Semiconductor Equipment & Materials: SMH
   sectors:
     Communication Services: XLC
     Consumer Cyclical: XLY
@@ -74,7 +86,22 @@ market_benchmarks:
     Technology: XLK
     Utilities: XLU
 
+analysis:
+  correlation_period: 1y
+  correlation_minimum_sessions: 60
+  earnings_reaction_count: 4
+
+portfolio_risk:
+  maximum_sector_allocation_percent: 30
+  maximum_index_etf_allocation_percent: 100
+  index_etfs: [SPY, QQQ, DIA]
+
 cache:
   stock_seconds: 900
+  peer_seconds: 86400
+  market_scan_seconds: 900
   symbols_seconds: 86400
   fallback_symbols_seconds: 300
+  financials_seconds: 21600
+  financials_fallback_seconds: 900
+  benchmark_history_seconds: 86400

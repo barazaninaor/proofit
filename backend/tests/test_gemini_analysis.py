@@ -9,6 +9,20 @@ from google.genai import errors
 from backend.app import gemini_analysis
 
 
+VALID_RESEARCH = {
+    "swot": {
+        "strengths": [{"point": "Trend is rising.", "evidence": "Trend: Rising"}],
+        "weaknesses": [],
+        "opportunities": [],
+        "threats": [],
+    },
+    "trade_plan": [
+        {"check": "Confirm the weekly trend.", "status": "met", "evidence": "Trend: Rising"}
+    ],
+}
+VALID_RESEARCH_TEXT = json.dumps(VALID_RESEARCH)
+
+
 def test_generate_stock_analysis_sends_complete_context_without_storing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -20,7 +34,7 @@ def test_generate_stock_analysis_sends_complete_context_without_storing(
         def create(self, **kwargs: object) -> SimpleNamespace:
             request_arguments.update(kwargs)
             attempted_models.append(str(kwargs["model"]))
-            return SimpleNamespace(output_text="Course-based stock analysis")
+            return SimpleNamespace(output_text=VALID_RESEARCH_TEXT)
 
     class FakeClient:
         interactions = FakeInteractions()
@@ -41,18 +55,17 @@ def test_generate_stock_analysis_sends_complete_context_without_storing(
 
     result = gemini_analysis.generate_stock_analysis(
         {"symbol": "TEST", "analysis_sections": [{"title": "Trend"}]},
-        "My research notes",
     )
 
     request_data = json.loads(str(request_arguments["input"]))
     assert request_data["complete_course_textbook"] == "Complete course"
-    assert request_data["personal_research_notes"] == "My research notes"
     assert request_data["stock_report"]["symbol"] == "TEST"
+    assert set(request_data) == {"stock_report", "complete_course_textbook"}
     assert request_arguments["store"] is False
     assert request_arguments["generation_config"] == {"temperature": 0.15}
     assert attempted_models == ["gemini-4-hydrogen"]
     assert result == {
-        "text": "Course-based stock analysis",
+        **VALID_RESEARCH,
         "model_used": "gemini-4-hydrogen",
     }
     assert client_closed
@@ -62,7 +75,7 @@ def test_generate_stock_analysis_requires_api_key(monkeypatch: pytest.MonkeyPatc
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
     with pytest.raises(gemini_analysis.GeminiNotConfigured):
-        gemini_analysis.generate_stock_analysis({"symbol": "TEST"}, "")
+        gemini_analysis.generate_stock_analysis({"symbol": "TEST"})
 
 
 def test_model_chain_prioritizes_valid_override_and_excludes_unapproved_models(
@@ -106,7 +119,7 @@ def test_generate_stock_analysis_falls_back_on_quota_and_unavailable_errors(
                 )
             if model == "gemini-3.8-flash":
                 raise errors.APIError(503, {"error": {"status": "UNAVAILABLE"}})
-            return SimpleNamespace(output_text="Fallback analysis")
+            return SimpleNamespace(output_text=VALID_RESEARCH_TEXT)
 
     class FakeClient:
         interactions = FakeInteractions()
@@ -124,11 +137,11 @@ def test_generate_stock_analysis_falls_back_on_quota_and_unavailable_errors(
     monkeypatch.setattr(gemini_analysis, "load_course_text", lambda: "Complete course")
     monkeypatch.setattr(gemini_analysis.genai, "Client", FakeClient)
 
-    result = gemini_analysis.generate_stock_analysis({"symbol": "TEST"}, "")
+    result = gemini_analysis.generate_stock_analysis({"symbol": "TEST"})
 
     assert attempted_models == list(gemini_analysis.FREE_TIER_MODEL_ORDER)
     assert result == {
-        "text": "Fallback analysis",
+        **VALID_RESEARCH,
         "model_used": "gemini-3.5-flash-lite",
     }
     assert client_closed
@@ -164,7 +177,7 @@ def test_non_retriable_api_error_stops_fallback_and_explains_credentials(
     monkeypatch.setattr(gemini_analysis.genai, "Client", FakeClient)
 
     with pytest.raises(gemini_analysis.GeminiAnalysisError, match="GEMINI_API_KEY"):
-        gemini_analysis.generate_stock_analysis({"symbol": "TEST"}, "")
+        gemini_analysis.generate_stock_analysis({"symbol": "TEST"})
 
     assert attempted_models == ["gemini-4-hydrogen"]
 
@@ -195,7 +208,7 @@ def test_all_transient_model_errors_are_reported(
         gemini_analysis.GeminiAnalysisError,
         match="All approved Free Tier Gemini models",
     ):
-        gemini_analysis.generate_stock_analysis({"symbol": "TEST"}, "")
+        gemini_analysis.generate_stock_analysis({"symbol": "TEST"})
 
 
 def test_generation_temperature_must_be_within_supported_range(
@@ -205,7 +218,7 @@ def test_generation_temperature_must_be_within_supported_range(
     monkeypatch.setenv("GEMINI_TEMPERATURE", "2.1")
 
     with pytest.raises(gemini_analysis.GeminiAnalysisError, match="GEMINI_TEMPERATURE"):
-        gemini_analysis.generate_stock_analysis({"symbol": "TEST"}, "")
+        gemini_analysis.generate_stock_analysis({"symbol": "TEST"})
 
 
 def test_generation_temperature_is_configurable(
@@ -214,3 +227,29 @@ def test_generation_temperature_is_configurable(
     monkeypatch.setenv("GEMINI_TEMPERATURE", "0.2")
 
     assert gemini_analysis._generation_temperature() == 0.2
+
+
+def test_generate_stock_analysis_rejects_malformed_structured_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeInteractions:
+        def create(self, **kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(output_text='{"swot": {}, "trade_plan": []}')
+
+    class FakeClient:
+        interactions = FakeInteractions()
+
+        def __init__(self, *, api_key: str) -> None:
+            assert api_key == "test-key"
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS", raising=False)
+    monkeypatch.setattr(gemini_analysis, "load_course_text", lambda: "Complete course")
+    monkeypatch.setattr(gemini_analysis.genai, "Client", FakeClient)
+
+    with pytest.raises(gemini_analysis.GeminiAnalysisError, match="SWOT strengths"):
+        gemini_analysis.generate_stock_analysis({"symbol": "TEST"})

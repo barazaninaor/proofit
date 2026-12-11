@@ -32,8 +32,11 @@ Configure the Render web service to use Python 3.11, build with
 root. If the Render root directory is `backend`, use
 `pip install -r ../requirements.txt` and
 `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. Set `DATABASE_URL` to the
-Neon connection string; the cache and weekly short-interest tables are created
-automatically. Set `GEMINI_API_KEY` in Render's environment if Gemini analysis
+Neon connection string; the cache, weekly short-interest, and stock-universe
+tables are created automatically. On startup, the backend synchronizes the S&P 500 constituents
+into the Neon `stocks` table when the saved list is missing or was last updated
+in a prior month; the list is also checked daily while the server is running.
+Set `GEMINI_API_KEY` in Render's environment if Gemini analysis
 is required. Do not put database URLs or API keys in GitHub files.
 
 GitHub Pages is configured to call

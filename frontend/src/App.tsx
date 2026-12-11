@@ -13,12 +13,16 @@ import {
   createChart,
   HistogramSeries,
   LineSeries,
+  LineStyle,
+  type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type MouseEventParams,
   type Time,
 } from 'lightweight-charts'
 import './App.css'
 import type {
   AnalysisSection,
-  ScreenerFilters,
   StockReport,
   SymbolMatch,
 } from './types'
@@ -28,6 +32,17 @@ const STATIC_PREVIEW = import.meta.env.VITE_STATIC_PREVIEW === 'true'
 const LOCAL_WATCHLIST = 'swing-matrix-watchlist'
 
 type Page = 'hot' | 'watchlists' | 'analyze' | 'screener'
+
+function readPageRoute(): { page: Page; symbol: string } {
+  const [pagePart = '', query = ''] = window.location.hash.slice(1).split('?', 2)
+  const page: Page = ['hot', 'watchlists', 'analyze', 'screener'].includes(pagePart)
+    ? pagePart as Page
+    : 'hot'
+  const symbol = page === 'analyze'
+    ? new URLSearchParams(query).get('symbol')?.trim().toUpperCase() ?? ''
+    : ''
+  return { page, symbol }
+}
 
 interface RulesResponse {
   criteria: {
@@ -40,7 +55,7 @@ interface RulesResponse {
     max_filter_options: { float_shares: number[] }
   }
   watchlist: string[]
-  course_watchlist: string[]
+  reference_watchlist: string[]
 }
 
 interface ScreenerResponse {
@@ -59,32 +74,40 @@ interface HotResponse {
   as_of: string | null
   stocks: StockReport[]
   errors: { symbol: string; message: string }[]
+  market_scan?: {
+    universe: string
+    universe_size: number
+    scanned_count: number
+    unavailable_count: number
+    minimum_daily_move_percent: number
+    minimum_relative_volume: number
+  }
 }
 
 const EMPTY_HOT_RESPONSE: HotResponse = { as_of: null, stocks: [], errors: [] }
 
-interface GeminiStatus {
-  configured: boolean
-  model: string
-  provider: string
+interface ResearchPoint {
+  point: string
+  evidence: string
 }
 
-interface GeminiAnalysis {
+interface TradePlanItem {
+  check: string
+  status: 'met' | 'not_met' | 'unknown'
+  evidence: string
+}
+
+interface AIAnalysis {
   symbol: string
-  text: string
+  swot: {
+    strengths: ResearchPoint[]
+    weaknesses: ResearchPoint[]
+    opportunities: ResearchPoint[]
+    threats: ResearchPoint[]
+  }
+  trade_plan: TradePlanItem[]
   model_used: string
   generated_at: string
-}
-
-const defaultFilters: ScreenerFilters = {
-  price_mode: 'any',
-  price_threshold: 10,
-  market_cap_bucket: '',
-  min_average_volume: 250_000,
-  min_short_percent: '',
-  max_float_shares: '',
-  min_year_range_ratio: 2,
-  trend: '',
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -102,6 +125,37 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(body?.detail ?? `Server error (${response.status})`)
   }
   return (await response.json()) as T
+}
+
+function sharePendingRequest<T>(
+  requests: Map<string, Promise<T>>,
+  key: string,
+  create: () => Promise<T>,
+): Promise<T> {
+  const existing = requests.get(key)
+  if (existing) return existing
+
+  const pending = create()
+  requests.set(key, pending)
+  void pending.then(
+    () => {
+      if (requests.get(key) === pending) requests.delete(key)
+    },
+    () => {
+      if (requests.get(key) === pending) requests.delete(key)
+    },
+  )
+  return pending
+}
+
+const pendingAIRequests = new Map<string, Promise<AIAnalysis>>()
+
+function requestAIAnalysis(symbol: string): Promise<AIAnalysis> {
+  return sharePendingRequest(pendingAIRequests, symbol, () =>
+    request<AIAnalysis>(`/api/stocks/${encodeURIComponent(symbol)}/ai-analysis`, {
+      method: 'POST',
+    }),
+  )
 }
 
 function readWatchlist(fallback: string[]): string[] {
@@ -140,15 +194,26 @@ function percent(value: number | null | undefined): string {
 }
 
 function App() {
-  const [page, setPage] = useState<Page>('hot')
+  const [route, setRoute] = useState(readPageRoute)
+  const { page, symbol: selectedSymbol } = route
   const [rules, setRules] = useState<RulesResponse | null>(null)
   const [watchlist, setWatchlist] = useState<string[]>([])
   const [apiError, setApiError] = useState(
     STATIC_PREVIEW
-      ? 'GitHub Pages hosts the frontend only. Stock data, Gemini analysis, and screening require a running backend.'
+      ? 'GitHub Pages hosts the frontend only. Stock data, AI Analysis, and screening require a running backend.'
       : '',
   )
-  const [selectedSymbol, setSelectedSymbol] = useState('')
+  const navigateTo = useCallback((nextPage: Page, symbol = '') => {
+    const nextRoute = {
+      page: nextPage,
+      symbol: nextPage === 'analyze' ? symbol.trim().toUpperCase() : '',
+    }
+    setRoute(nextRoute)
+    const hash = nextRoute.symbol
+      ? `#analyze?symbol=${encodeURIComponent(nextRoute.symbol)}`
+      : `#${nextPage}`
+    if (window.location.hash !== hash) window.history.pushState(null, '', hash)
+  }, [])
 
   const loadRules = useCallback(() => {
     if (STATIC_PREVIEW) return
@@ -164,6 +229,19 @@ function App() {
   useEffect(() => {
     loadRules()
   }, [loadRules])
+
+  useEffect(() => {
+    const syncRoute = () => setRoute(readPageRoute())
+    window.addEventListener('hashchange', syncRoute)
+    window.addEventListener('popstate', syncRoute)
+    if (!window.location.hash) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#hot`)
+    }
+    return () => {
+      window.removeEventListener('hashchange', syncRoute)
+      window.removeEventListener('popstate', syncRoute)
+    }
+  }, [])
 
   useEffect(() => {
     if (rules) localStorage.setItem(LOCAL_WATCHLIST, JSON.stringify(watchlist))
@@ -185,30 +263,30 @@ function App() {
   return (
     <div className="app-shell" dir="ltr">
       <header className="topbar">
-        <button className="brand" onClick={() => setPage('hot')} aria-label="Go to home">
+        <button className="brand" onClick={() => navigateTo('hot')} aria-label="Go to home">
           <span className="brand-orb" aria-hidden="true">✦</span>
           <span className="brand-name">Proofit</span>
           <span className="brand-orb brand-orb-small" aria-hidden="true">✧</span>
         </button>
         <nav className="main-nav" aria-label="Main navigation">
-          <button className={page === 'hot' ? 'active' : ''} onClick={() => setPage('hot')}>
+          <button className={page === 'hot' ? 'active' : ''} onClick={() => navigateTo('hot')}>
             Hot stocks
           </button>
           <button
             className={page === 'watchlists' ? 'active' : ''}
-            onClick={() => setPage('watchlists')}
+            onClick={() => navigateTo('watchlists')}
           >
             Watchlists
           </button>
           <button
             className={page === 'analyze' ? 'active' : ''}
-            onClick={() => setPage('analyze')}
+            onClick={() => navigateTo('analyze', selectedSymbol)}
           >
             Analyze
           </button>
           <button
             className={page === 'screener' ? 'active' : ''}
-            onClick={() => setPage('screener')}
+            onClick={() => navigateTo('screener')}
           >
             Screener
           </button>
@@ -223,7 +301,7 @@ function App() {
         <div className="page-heading">
           <div className="eyebrow"><span className="eyebrow-line" /> PERSONAL STOCK RESEARCH</div>
           <h1>Proofit</h1>
-          <p>Research, track, and screen stocks using your swing-trading course criteria</p>
+          <p>Research, track, and screen stocks using swing-trading criteria</p>
         </div>
 
         {apiError && (
@@ -239,26 +317,23 @@ function App() {
 
         {page === 'hot' && (
           <HotPage
-            symbols={rules?.watchlist ?? []}
             watchlist={watchlist}
             onAdd={addToWatchlist}
             onAnalyze={(symbol) => {
-              setSelectedSymbol(symbol)
-              setPage('analyze')
+              navigateTo('analyze', symbol)
             }}
           />
         )}
         {page === 'watchlists' && (
           <WatchlistsPage
             watchlist={watchlist}
-            courseWatchlist={rules?.course_watchlist ?? []}
+            referenceWatchlist={rules?.reference_watchlist ?? []}
             shortInterestThreshold={rules?.criteria.short_percent_float_watch ?? 10}
             maxFloat={rules?.criteria.float_shares_watch ?? 50_000_000}
             onAdd={addToWatchlist}
             onRemove={removeFromWatchlist}
             onAnalyze={(symbol) => {
-              setSelectedSymbol(symbol)
-              setPage('analyze')
+              navigateTo('analyze', symbol)
             }}
           />
         )}
@@ -266,7 +341,9 @@ function App() {
           <AnalyzePage
             initialSymbol={selectedSymbol}
             watchlist={watchlist}
+            criteria={rules?.criteria ?? null}
             onAdd={addToWatchlist}
+            onSelectSymbol={(symbol) => navigateTo('analyze', symbol)}
           />
         )}
         {page === 'screener' && (
@@ -274,8 +351,7 @@ function App() {
             rules={rules}
             watchlist={watchlist}
             onAnalyze={(symbol) => {
-              setSelectedSymbol(symbol)
-              setPage('analyze')
+              navigateTo('analyze', symbol)
             }}
           />
         )}
@@ -290,12 +366,10 @@ function App() {
 }
 
 function HotPage({
-  symbols,
   watchlist,
   onAdd,
   onAnalyze,
 }: {
-  symbols: string[]
   watchlist: string[]
   onAdd: (symbol: string) => void
   onAnalyze: (symbol: string) => void
@@ -305,29 +379,29 @@ function HotPage({
   const [error, setError] = useState('')
 
   const refresh = useCallback(() => {
-    if (!symbols.length) {
-      setData({ as_of: null, stocks: [], errors: [] })
-      return
-    }
     setLoading(true)
     setError('')
-    request<HotResponse>(`/api/hot?symbols=${encodeURIComponent(symbols.join(','))}`)
+    request<HotResponse>('/api/hot')
       .then(setData)
       .catch((requestError: Error) => setError(requestError.message))
       .finally(() => setLoading(false))
-  }, [symbols])
+  }, [])
 
   useEffect(refresh, [refresh])
+  const gainers = [...(data?.stocks ?? [])]
+    .filter((stock) => (stock.change_percent ?? 0) > 0)
+    .sort((left, right) => (right.change_percent ?? 0) - (left.change_percent ?? 0))
+  const losers = [...(data?.stocks ?? [])]
+    .filter((stock) => (stock.change_percent ?? 0) < 0)
+    .sort((left, right) => (left.change_percent ?? 0) - (right.change_percent ?? 0))
+  const marketScan = data?.market_scan
 
   return (
     <section className="view-section">
       <div className="section-title-row">
         <div>
-          <div className="section-kicker">COURSE WATCHLIST / DAILY CLOSE</div>
+          <div className="section-kicker">S&P 500 DAILY MOVERS</div>
           <h2>Hot stocks</h2>
-          <p className="section-description">
-            Biggest moves among the course watchlist symbols, ranked by completed daily candles.
-          </p>
         </div>
         <button className="button button-outline" onClick={refresh} disabled={loading}>
           <span className={loading ? 'refresh-icon spinning' : 'refresh-icon'}>↻</span>
@@ -336,28 +410,114 @@ function HotPage({
       </div>
 
       <div className="watchlist-summary">
-        <div><span className="summary-label">Course symbols</span><strong>{symbols.length}</strong></div>
-        <div><span className="summary-label">In your watchlists</span><strong>{watchlist.length}</strong></div>
-        <div><span className="summary-label">Sorted by</span><strong>Daily move</strong></div>
+        <div><span className="summary-label">Top gainers</span><strong>{gainers.length}</strong></div>
+        <div><span className="summary-label">Top losers</span><strong>{losers.length}</strong></div>
+        <div>
+          <span className="summary-label">Index stocks scanned</span>
+          <strong>
+            {data?.market_scan
+              ? `${data.market_scan.scanned_count}/${data.market_scan.universe_size}`
+              : '—'}
+          </strong>
+        </div>
+        <div>
+          <span className="summary-label">Scan filters</span>
+          <strong>
+            {data?.market_scan
+              ? `±${data.market_scan.minimum_daily_move_percent}% / >${data.market_scan.minimum_relative_volume}×`
+              : '—'}
+          </strong>
+        </div>
         <div><span className="summary-label">Data date</span><strong>{data?.as_of ?? '—'}</strong></div>
       </div>
 
       {error && <div className="error-banner">{error}</div>}
+      {marketScan && marketScan.unavailable_count > 0 && (
+        <div className="inline-warning">
+          Daily history was unavailable for {marketScan.unavailable_count} of {marketScan.universe_size} S&P 500 constituents.
+        </div>
+      )}
       {data?.errors.map((item) => (
         <div className="inline-warning" key={item.symbol}>{item.symbol}: {item.message}</div>
       ))}
       {loading && !data && <LoadingState />}
-      {!loading && data?.stocks.length === 0 && (
-        <EmptyState title="No course symbols available" message="Check the API connection and refresh the course watchlist." />
+      {!loading && !error && data?.stocks.length === 0 && (
+        <EmptyState title="No stocks met the scan criteria" message="Try again after the next completed market session." />
       )}
-      {data?.stocks.length ? (
-        <StockCardGrid
-          stocks={data.stocks}
-          isWatching={(symbol) => watchlist.includes(symbol)}
-          onAdd={onAdd}
-          onAnalyze={onAnalyze}
-        />
-      ) : null}
+      {(gainers.length > 0 || losers.length > 0) && (
+        <div className="hot-movers-grid">
+          <HotMoverList
+            title="Positive"
+            stocks={gainers}
+            watchlist={watchlist}
+            onAdd={onAdd}
+            onAnalyze={onAnalyze}
+          />
+          <HotMoverList
+            title="Negative"
+            stocks={losers}
+            watchlist={watchlist}
+            onAdd={onAdd}
+            onAnalyze={onAnalyze}
+          />
+        </div>
+      )}
+    </section>
+  )
+}
+
+function HotMoverList({
+  title,
+  stocks,
+  watchlist,
+  onAdd,
+  onAnalyze,
+}: {
+  title: string
+  stocks: StockReport[]
+  watchlist: string[]
+  onAdd: (symbol: string) => void
+  onAnalyze: (symbol: string) => void
+}) {
+  return (
+    <section className="hot-movers-column">
+      <h3 className={title === 'Positive' ? 'positive' : 'negative'}>{title}</h3>
+      {stocks.length === 0 ? (
+        <p className="hot-movers-empty">No stocks matched.</p>
+      ) : (
+        <ol className="hot-mover-list">
+          {stocks.map((stock) => {
+            const isWatching = watchlist.includes(stock.symbol)
+            return (
+              <li className="hot-mover-row" key={stock.symbol}>
+                <div className="hot-mover-company">
+                  <button className="symbol-button" onClick={() => onAnalyze(stock.symbol)}>
+                    {stock.symbol}
+                  </button>
+                  <span>{stock.name}</span>
+                </div>
+                <div className="hot-mover-values">
+                  <strong>{money(stock.price)}</strong>
+                  <strong className={(stock.change_percent ?? 0) >= 0 ? 'positive' : 'negative'}>
+                    {percent(stock.change_percent)}
+                  </strong>
+                  <span>{stock.relative_volume == null ? 'N/A' : `${stock.relative_volume}× vol`}</span>
+                </div>
+                <div className="hot-mover-actions">
+                  <button className="text-action" onClick={() => onAnalyze(stock.symbol)}>Analyze</button>
+                  <button
+                    className={`button ${isWatching ? 'button-success' : 'button-outline'}`}
+                    onClick={() => onAdd(stock.symbol)}
+                    disabled={isWatching}
+                  >
+                    {isWatching ? 'Watching' : '+ Watch'}
+                  </button>
+                </div>
+              </li>
+            )
+          })}
+        </ol>
+      )}
     </section>
   )
 }
@@ -366,7 +526,7 @@ type WatchlistView = 'mine' | 'industry' | 'short' | 'low-float'
 
 function WatchlistsPage({
   watchlist,
-  courseWatchlist,
+  referenceWatchlist,
   shortInterestThreshold,
   maxFloat,
   onAdd,
@@ -374,7 +534,7 @@ function WatchlistsPage({
   onAnalyze,
 }: {
   watchlist: string[]
-  courseWatchlist: string[]
+  referenceWatchlist: string[]
   shortInterestThreshold: number
   maxFloat: number
   onAdd: (symbol: string) => void
@@ -389,7 +549,7 @@ function WatchlistsPage({
     data?: HotResponse
     error?: string
   } | null>(null)
-  const sourceSymbols = view === 'mine' ? watchlist : courseWatchlist
+  const sourceSymbols = view === 'mine' ? watchlist : referenceWatchlist
   const sourceSymbolsKey = sourceSymbols.join(',')
   const requestKey = `${sourceSymbolsKey}:${refreshVersion}`
   const data = sourceSymbols.length === 0
@@ -449,16 +609,16 @@ function WatchlistsPage({
 
   const viewDescription: Record<WatchlistView, string> = {
     mine: 'Your saved symbols. Add stocks from Analyze or remove them here.',
-    industry: 'Course examples grouped by live sector data; filter to inspect individual industries.',
-    short: `Course examples with verified short interest above ${shortInterestThreshold}% of float. Missing data is excluded.`,
-    'low-float': `Course examples with verified float below ${compact(maxFloat)} shares. Missing data is excluded.`,
+    industry: 'Reference stocks grouped by live sector data; filter to inspect individual industries.',
+    short: `Reference stocks with verified short interest above ${shortInterestThreshold}% of float. Missing data is excluded.`,
+    'low-float': `Reference stocks with verified float below ${compact(maxFloat)} shares. Missing data is excluded.`,
   }
 
   return (
     <section className="view-section">
       <div className="section-title-row">
         <div>
-          <div className="section-kicker">WATCHLISTS / COURSE-BASED VIEWS</div>
+          <div className="section-kicker">WATCHLISTS / MARKET VIEWS</div>
           <h2>Watchlists</h2>
           <p className="section-description">{viewDescription[view]}</p>
         </div>
@@ -467,6 +627,8 @@ function WatchlistsPage({
           {loading ? 'Refreshing…' : 'Refresh list'}
         </button>
       </div>
+
+      {view === 'mine' && <WatchlistAdd watchlist={watchlist} onAdd={onAdd} />}
 
       <div className="watchlist-tabs" role="group" aria-label="Watchlist categories">
         <button className={view === 'mine' ? 'selected' : ''} onClick={() => selectView('mine')}>
@@ -511,7 +673,7 @@ function WatchlistsPage({
           message={
             view === 'mine'
               ? 'Analyze a symbol and add it to your watchlist.'
-              : 'No stocks meet this course filter with the currently available data. Missing values are not guessed.'
+              : 'No stocks meet this filter with the currently available data. Missing values are not guessed.'
           }
         />
       )}
@@ -584,54 +746,51 @@ function StockCardGrid({
   )
 }
 
-function AnalyzePage({
-  initialSymbol,
-  watchlist,
-  onAdd,
+function SymbolSearchInput({
+  id,
+  label,
+  placeholder,
+  buttonLabel,
+  panelClassName = '',
+  emptyHint,
+  onSelect,
 }: {
-  initialSymbol: string
-  watchlist: string[]
-  onAdd: (symbol: string) => void
+  id: string
+  label: string
+  placeholder: string
+  buttonLabel: string
+  panelClassName?: string
+  emptyHint: string
+  onSelect: (match: SymbolMatch) => string | void
 }) {
-  const [query, setQuery] = useState(initialSymbol)
-  const [symbol, setSymbol] = useState(initialSymbol)
-  const [report, setReport] = useState<StockReport | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const [query, setQuery] = useState('')
   const [suggestions, setSuggestions] = useState<SymbolMatch[]>([])
-  const [suggestionNotice, setSuggestionNotice] = useState('')
-  const [activeSuggestion, setActiveSuggestion] = useState(-1)
+  const [notice, setNotice] = useState('')
+  const [searching, setSearching] = useState(false)
+  const [activeSuggestion, setActiveSuggestion] = useState(0)
 
   useEffect(() => {
-    if (!initialSymbol) return
-    setQuery(initialSymbol)
-    setSymbol(initialSymbol)
-    loadReport(initialSymbol)
-    // Load only when navigation passes a new selected symbol.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialSymbol])
+    const value = query.trim().toUpperCase()
+    if (!value) return
 
-  useEffect(() => {
-    const value = query.trim()
-    if (value.length < 1 || value.toUpperCase() === symbol) {
-      setSuggestions([])
-      setSuggestionNotice('')
-      return
-    }
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
       request<SymbolSearchResponse>(`/api/symbols?q=${encodeURIComponent(value)}`, {
         signal: controller.signal,
       })
         .then((response) => {
-          setSuggestions(response.matches.filter((match) => match.symbol.startsWith(value.toUpperCase())))
-          setSuggestionNotice(response.warning ?? '')
-          setActiveSuggestion(-1)
+          setSuggestions(
+            response.matches.filter((match) => match.symbol.startsWith(value)),
+          )
+          setNotice(response.warning ?? '')
+          setActiveSuggestion(0)
+          setSearching(false)
         })
         .catch((requestError: Error) => {
           if (requestError.name !== 'AbortError') {
             setSuggestions([])
-            setSuggestionNotice(requestError.message)
+            setNotice(requestError.message)
+            setSearching(false)
           }
         })
     }, 250)
@@ -639,110 +798,186 @@ function AnalyzePage({
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [query, symbol])
+  }, [query])
 
-  async function loadReport(value: string) {
-    const normalized = value.trim().toUpperCase()
-    if (!normalized) return
-    setLoading(true)
-    setError('')
-    setReport(null)
-    setSymbol(normalized)
-    try {
-      setReport(await request<StockReport>(`/api/stocks/${encodeURIComponent(normalized)}`))
-    } catch (requestError) {
-      setError((requestError as Error).message)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  function chooseSuggestion(match: SymbolMatch) {
-    setQuery(match.symbol)
+  function selectSymbol(match: SymbolMatch) {
+    const message = onSelect(match)
+    setQuery('')
     setSuggestions([])
-    void loadReport(match.symbol)
+    setSearching(false)
+    setNotice(message ?? '')
   }
 
-  function onSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const match = suggestions[activeSuggestion]
+    if (match) selectSymbol(match)
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setActiveSuggestion((value) => Math.min(value + 1, suggestions.length - 1))
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
       setActiveSuggestion((value) => Math.max(value - 1, 0))
-    } else if (event.key === 'Enter') {
+    } else if (event.key === 'Enter' && suggestions.length > 0) {
       event.preventDefault()
-      const selected = suggestions[activeSuggestion]
-      if (selected) chooseSuggestion(selected)
-      else void loadReport(query)
+      selectSymbol(suggestions[activeSuggestion])
     } else if (event.key === 'Escape') {
       setSuggestions([])
     }
   }
 
   return (
-    <section className="view-section">
+    <div className={`search-panel ${panelClassName}`.trim()}>
+      <form className="search-field-wrap" onSubmit={handleSubmit}>
+        <label htmlFor={id}>{label}</label>
+        <div className="search-field">
+          <span className="search-icon" aria-hidden="true">⌕</span>
+          <input
+            id={id}
+            value={query}
+            onChange={(event) => {
+              const value = event.target.value.toUpperCase()
+              setQuery(value)
+              setSuggestions([])
+              setNotice('')
+              setSearching(Boolean(value.trim()))
+            }}
+            onKeyDown={handleKeyDown}
+            placeholder={placeholder}
+            autoComplete="off"
+            aria-autocomplete="list"
+            aria-expanded={suggestions.length > 0}
+          />
+          <button
+            className="button button-primary"
+            type="submit"
+            disabled={searching || suggestions.length === 0}
+          >
+            {buttonLabel}
+          </button>
+        </div>
+        {suggestions.length > 0 && (
+          <ul className="suggestion-list" role="listbox">
+            {suggestions.map((match, index) => (
+              <li key={match.symbol}>
+                <button
+                  className={activeSuggestion === index ? 'suggestion-active' : ''}
+                  type="button"
+                  role="option"
+                  aria-selected={activeSuggestion === index}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => selectSymbol(match)}
+                >
+                  <strong>{match.symbol}</strong>
+                  <span>{match.name}</span>
+                  <small>{match.exchange}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <span className={notice ? 'field-hint search-notice' : 'field-hint'} aria-live="polite">
+          {notice || (searching
+            ? 'Searching symbols…'
+            : query && suggestions.length === 0
+              ? 'No matching stocks found.'
+              : emptyHint)}
+        </span>
+      </form>
+    </div>
+  )
+}
+
+function WatchlistAdd({
+  watchlist,
+  onAdd,
+}: {
+  watchlist: string[]
+  onAdd: (symbol: string) => void
+}) {
+  return (
+    <SymbolSearchInput
+      id="watchlist-symbol-search"
+      label="Add a stock to your watchlist"
+      placeholder="Type a ticker, e.g. AAPL"
+      buttonLabel="Add selected stock"
+      emptyHint="Search symbols, then select a result to add it."
+      panelClassName="watchlist-add-panel"
+      onSelect={(match) => {
+        if (watchlist.includes(match.symbol)) {
+          return `${match.symbol} is already in your watchlist.`
+        }
+        onAdd(match.symbol)
+        return `${match.symbol} added to your watchlist.`
+      }}
+    />
+  )
+}
+
+function AnalyzePage({
+  initialSymbol,
+  watchlist,
+  criteria,
+  onAdd,
+  onSelectSymbol,
+}: {
+  initialSymbol: string
+  watchlist: string[]
+  criteria: RulesResponse['criteria'] | null
+  onAdd: (symbol: string) => void
+  onSelectSymbol: (symbol: string) => void
+}) {
+  const [report, setReport] = useState<StockReport | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!initialSymbol) {
+      setReport(null)
+      return
+    }
+    const controller = new AbortController()
+    setLoading(true)
+    setError('')
+    request<StockReport>(`/api/stocks/${encodeURIComponent(initialSymbol)}`, {
+      signal: controller.signal,
+    })
+      .then(setReport)
+      .catch((requestError: Error) => {
+        if (requestError.name !== 'AbortError') setError(requestError.message)
+      })
+      .finally(() => setLoading(false))
+    return () => controller.abort()
+  }, [initialSymbol])
+
+  return (
+    <section className="view-section analyze-page">
       <div className="section-title-row">
         <div>
-          <div className="section-kicker">STOCK RESEARCH / COURSE CHECKLIST</div>
+          <div className="section-kicker">STOCK ANALYSIS</div>
           <h2>Analyze a stock</h2>
-          <p className="section-description">A complete research card based on the supplied stock-selection criteria.</p>
+          <p className="section-description">Company metrics, charts, and AI Analysis.</p>
         </div>
       </div>
 
-      <div className="search-panel">
-        <div className="search-field-wrap">
-          <label htmlFor="symbol-search">Stock symbol</label>
-          <div className="search-field">
-            <span className="search-icon">⌕</span>
-            <input
-              id="symbol-search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value.toUpperCase())}
-              onKeyDown={onSearchKeyDown}
-              placeholder="e.g. AAPL"
-              autoComplete="off"
-              aria-autocomplete="list"
-              aria-expanded={suggestions.length > 0}
-            />
-            <button className="button button-primary" onClick={() => void loadReport(query)} disabled={loading}>
-              {loading ? 'Loading…' : 'Analyze'}
-            </button>
-          </div>
-          {suggestions.length > 0 && (
-            <ul className="suggestion-list" role="listbox">
-              {suggestions.map((match, index) => (
-                <li key={match.symbol}>
-                  <button
-                    className={activeSuggestion === index ? 'suggestion-active' : ''}
-                    role="option"
-                    aria-selected={activeSuggestion === index}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => chooseSuggestion(match)}
-                  >
-                    <strong>{match.symbol}</strong>
-                    <span>{match.name}</span>
-                    <small>{match.exchange}</small>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <span className={suggestionNotice ? 'field-hint search-notice' : 'field-hint'}>
-            {suggestionNotice || 'Autocomplete shows stocks whose symbols start with the letters you type.'}
-          </span>
-        </div>
-      </div>
+      <AnalyzeSymbolSearch onSelect={onSelectSymbol} />
 
       {error && <div className="error-banner">{error}</div>}
       {loading && <LoadingState />}
       {!report && !loading && !error && (
-        <EmptyState title="Search for a symbol to get started" message="The research card covers market data, valuation, trend, events, and personal planning notes." />
+        <EmptyState
+          title="Select a stock to analyze"
+          message="Search for a ticker above, or choose a stock from Hot Stocks, Watchlists, or the Screener."
+        />
       )}
       {report && (
         <StockAnalysis
           key={report.symbol}
           report={report}
+          criteria={criteria}
           isWatching={watchlist.includes(report.symbol)}
           onAdd={() => onAdd(report.symbol)}
         />
@@ -751,86 +986,68 @@ function AnalyzePage({
   )
 }
 
+function AnalyzeSymbolSearch({ onSelect }: { onSelect: (symbol: string) => void }) {
+  return (
+    <SymbolSearchInput
+      id="analyze-symbol-search"
+      label="Search for a stock to analyze"
+      placeholder="Type a ticker, e.g. AAPL"
+      buttonLabel="Analyze selected stock"
+      emptyHint="Search by ticker and choose a result to open its analysis."
+      panelClassName="analyze-search-panel"
+      onSelect={(match) => onSelect(match.symbol)}
+    />
+  )
+}
+
 function StockAnalysis({
   report,
+  criteria,
   isWatching,
   onAdd,
 }: {
   report: StockReport
+  criteria: RulesResponse['criteria'] | null
   isWatching: boolean
   onAdd: () => void
 }) {
-  const [timeframe, setTimeframe] = useState<'week' | 'day'>('week')
-  const [notes, setNotes] = useState<Record<string, string>>({})
-  const [geminiStatus, setGeminiStatus] = useState<GeminiStatus | null>(null)
-  const [geminiStatusError, setGeminiStatusError] = useState('')
-  const [geminiAnalysis, setGeminiAnalysis] = useState<GeminiAnalysis | null>(null)
-  const [geminiLoading, setGeminiLoading] = useState(false)
-  const [geminiError, setGeminiError] = useState('')
+  const [aiAnalysis, setAIAnalysis] = useState<AIAnalysis | null>(null)
+  const [aiLoading, setAILoading] = useState(true)
+  const [aiError, setAIError] = useState('')
   const metrics = [
     { label: 'Closing price', value: money(report.price), change: percent(report.change_percent) },
     { label: 'Average volume', value: compact(report.average_volume_3m), change: '3 months' },
     { label: 'Short % of float', value: report.short_percent_float == null ? 'N/A' : `${report.short_percent_float.toFixed(2)}%`, change: 'Latest snapshot' },
     { label: '52-week range', value: report.year_range_ratio == null ? 'N/A' : `${report.year_range_ratio.toFixed(2)}×`, change: 'High / low' },
+    { label: 'Forward P/E', value: report.forward_pe == null ? 'N/A' : `${report.forward_pe.toFixed(2)}×`, change: 'Yahoo Finance' },
+    { label: 'Trailing P/E', value: report.trailing_pe == null ? 'N/A' : `${report.trailing_pe.toFixed(2)}×`, change: 'Yahoo Finance' },
+    { label: 'Average analyst target', value: money(report.target_mean_price), change: 'Yahoo Finance' },
   ]
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(`swing-notes-${report.symbol}`)
-      setNotes(stored ? (JSON.parse(stored) as Record<string, string>) : {})
-    } catch {
-      setNotes({})
-    }
-  }, [report.symbol])
-
-  useEffect(() => {
     let active = true
-    request<GeminiStatus>('/api/ai/status')
-      .then((status) => {
-        if (active) setGeminiStatus(status)
+    requestAIAnalysis(report.symbol)
+      .then((analysis) => {
+        if (active) setAIAnalysis(analysis)
       })
-      .catch((requestError: Error) => {
-        if (active) setGeminiStatusError(requestError.message)
+      .catch(() => {
+        if (active) setAIError('AI analysis is unavailable right now. Please try again later.')
+      })
+      .finally(() => {
+        if (active) setAILoading(false)
       })
     return () => {
       active = false
     }
-  }, [])
+  }, [report.symbol])
 
-  function updateNote(key: string, value: string) {
-    setNotes((current) => {
-      const updated = { ...current, [key]: value }
-      localStorage.setItem(`swing-notes-${report.symbol}`, JSON.stringify(updated))
-      return updated
-    })
-  }
+  const swotCategories = [
+    { key: 'strengths' as const, label: 'Strengths' },
+    { key: 'weaknesses' as const, label: 'Weaknesses' },
+    { key: 'opportunities' as const, label: 'Opportunities' },
+    { key: 'threats' as const, label: 'Threats' },
+  ]
 
-  async function generateGeminiAnalysis() {
-    setGeminiLoading(true)
-    setGeminiError('')
-    setGeminiAnalysis(null)
-    const personalNotes = Object.entries(notes)
-      .filter(([, value]) => value.trim())
-      .map(([key, value]) => `${key}: ${value.trim()}`)
-      .join('\n')
-    try {
-      setGeminiAnalysis(
-        await request<GeminiAnalysis>(
-          `/api/stocks/${encodeURIComponent(report.symbol)}/ai-analysis`,
-          {
-            method: 'POST',
-            body: JSON.stringify({ notes: personalNotes }),
-          },
-        ),
-      )
-    } catch (requestError) {
-      setGeminiError((requestError as Error).message)
-    } finally {
-      setGeminiLoading(false)
-    }
-  }
-
-  const candles = timeframe === 'week' ? report.weekly_history : report.history
   return (
     <div className="analysis-layout">
       <div className="analysis-main">
@@ -859,114 +1076,147 @@ function StockAnalysis({
           ))}
         </div>
 
+        <section className="main-points-panel">
+          <div className="main-points-heading">
+            <div className="section-kicker">KEY STOCK POINTS</div>
+            <h3>Main points to consider</h3>
+          </div>
+          <div className="main-points-grid">
+            <div><span>Trend</span><strong className={report.trend === 'Rising' ? 'positive' : report.trend === 'Falling' ? 'negative' : ''}>{report.trend ?? 'N/A'}</strong></div>
+            <div><span>Market cap</span><strong>{report.market_cap_class ?? 'N/A'}</strong></div>
+            <div><span>Price below ${criteria?.price_below_usd ?? 'N/A'}</span><strong>{report.price == null || !criteria ? 'N/A' : report.price < criteria.price_below_usd ? 'Yes' : 'No'}</strong></div>
+            <div><span>Average volume ≥ {criteria ? compact(criteria.average_volume_3m_min) : 'N/A'}</span><strong>{report.average_volume_3m == null || !criteria ? 'N/A' : report.average_volume_3m >= criteria.average_volume_3m_min ? 'Yes' : 'No'}</strong></div>
+          </div>
+          <p className="aside-footnote">Criteria summary only — not a score or trade signal.</p>
+        </section>
+
         <section className="chart-panel">
           <div className="panel-heading">
             <div>
-              <div className="section-kicker">CLOSED CANDLES ONLY</div>
-              <h3>Price chart</h3>
-            </div>
-            <div className="segmented-control">
-              <button className={timeframe === 'week' ? 'selected' : ''} onClick={() => setTimeframe('week')}>Weekly · Trend</button>
-              <button className={timeframe === 'day' ? 'selected' : ''} onClick={() => setTimeframe('day')}>Daily · Timing</button>
+              <div className="section-kicker">COMPLETED CANDLES · PRICE INDICATORS</div>
+              <h3>Price charts</h3>
             </div>
           </div>
-          <PriceChart
-            candles={candles}
-            timeframe={timeframe}
-            pivotLevels={report.pivot_levels}
-            indicatorSettings={report.indicator_settings}
-          />
-          <div className="chart-legend">
-            <span><i className="legend-up" /> Up</span>
-            <span><i className="legend-down" /> Down</span>
+          <div className="chart-indicator-key" aria-label="Chart indicator legend">
             {report.indicator_settings.moving_average_periods.map((period, index) => (
-              <span key={period}><i className={index === 0 ? 'legend-sma50' : 'legend-sma200'} /> SMA {period}</span>
+              <span key={period}><i className={index === 0 ? 'indicator-sma50' : 'indicator-sma200'} />SMA {period}</span>
             ))}
-            <span><i className="legend-support" /> {report.indicator_settings.support_resistance_period}-bar support</span>
-            <span><i className="legend-resistance" /> {report.indicator_settings.support_resistance_period}-bar resistance</span>
-            {timeframe === 'day' && <span><i className="legend-pivot" /> Prior-session pivots</span>}
-            {timeframe === 'day' && <span><i className="legend-volume-average" /> {report.indicator_settings.average_volume_period}-day volume average</span>}
-            <small>Daily ATR-{report.indicator_settings.atr_period}: {report.atr14 == null ? 'N/A' : money(report.atr14)} · Daily relative volume: {report.relative_volume == null ? 'N/A' : `${report.relative_volume}×`} · Completed candles only</small>
+            <span><i className="indicator-manual-line" />Manual line</span>
+            <span><i className="indicator-volume-average" />Volume average</span>
+            <span><i className="indicator-fibonacci" />Manual Fibonacci</span>
+          </div>
+          <div className="dual-chart-grid">
+            <section className="chart-card">
+              <h4>Daily</h4>
+              <PriceChart
+                candles={report.history}
+                timeframe="day"
+                indicatorSettings={report.indicator_settings}
+              />
+            </section>
+            <section className="chart-card">
+              <h4>Weekly</h4>
+              <PriceChart
+                candles={report.weekly_history}
+                timeframe="week"
+                indicatorSettings={report.indicator_settings}
+              />
+            </section>
           </div>
           <p className="chart-method-note">
-            EMA is not used for swing trading per the course. VWAP needs transaction-level volume, and Fibonacci needs verified anchor points; neither is estimated from daily bars.
+            Simple moving averages are used instead of exponential moving averages. Use the Fibonacci tool above either chart to draw retracement levels manually.
           </p>
-        </section>
-
-        <section className="ai-analysis-panel" aria-live="polite">
-          <div className="panel-heading">
-            <div>
-              <div className="section-kicker">GEMINI · COURSE-BASED REVIEW</div>
-              <h3>AI analysis across the full research card</h3>
-            </div>
-            <button
-              className="button button-primary"
-              onClick={() => void generateGeminiAnalysis()}
-              disabled={geminiLoading || geminiStatus?.configured !== true}
-            >
-              {geminiLoading ? 'Analyzing…' : 'Generate Gemini analysis'}
-            </button>
-          </div>
-          <p className="ai-disclosure">
-            Informational research only—not investment advice. Only when you click Generate, Proofit sends this stock report, your saved notes, and the complete course textbook to Google Gemini. Gemini explains every research-card section; unavailable source data remains unavailable.
-          </p>
-          {geminiStatusError && <div className="error-banner">{geminiStatusError}</div>}
-          {geminiStatus?.configured === false && (
-            <div className="ai-setup-note">
-              Gemini is not configured. Add your key to the project’s local <code>.env</code> file as <code>GEMINI_API_KEY</code>, then restart the backend. Never paste the key into chat or frontend code.
-            </div>
-          )}
-          {geminiError && <div className="error-banner">{geminiError}</div>}
-          {geminiAnalysis && (
-            <div className="ai-analysis-result">
-              <div className="ai-result-meta">{geminiAnalysis.model_used} · Generated {new Date(geminiAnalysis.generated_at).toLocaleString()}</div>
-              <pre>{geminiAnalysis.text}</pre>
-            </div>
-          )}
         </section>
 
         <section className="analysis-sections">
           <div className="panel-heading section-list-heading">
-            <div><div className="section-kicker">DIGITAL RESEARCH CARD</div><h3>Complete analysis</h3></div>
-            <span className="subtle-count">{report.analysis_sections.reduce((total, section) => total + section.items.length, 0)} criteria</span>
+            <div><div className="section-kicker">STOCK DETAILS</div><h3>Analysis sections</h3></div>
           </div>
           {report.analysis_sections.map((section) => (
             <AnalysisSectionView key={section.id} section={section} />
           ))}
         </section>
-      </div>
 
-      <aside className="analysis-aside">
-        <div className="aside-card">
-          <h3>Main points to consider</h3>
-          <div className="status-row"><span>Trend</span><strong className={report.trend === 'Rising' ? 'positive' : report.trend === 'Falling' ? 'negative' : ''}>{report.trend ?? 'N/A'}</strong></div>
-          <div className="status-row"><span>Market cap</span><strong>{report.market_cap_class ?? 'N/A'}</strong></div>
-          <div className="status-row"><span>Price below $10</span><strong>{report.price == null ? 'N/A' : report.price < 10 ? 'Yes' : 'No'}</strong></div>
-          <div className="status-row"><span>Average volume ≥ 250K</span><strong>{report.average_volume_3m == null ? 'N/A' : report.average_volume_3m >= 250_000 ? 'Yes' : 'No'}</strong></div>
-          <div className="status-row"><span>Short interest above 10%</span><strong>{report.short_percent_float == null ? 'N/A' : report.short_percent_float > 10 ? 'Yes' : 'No'}</strong></div>
-          <p className="aside-footnote">Criteria summary only — not a score or trade signal.</p>
-        </div>
-        <div className="aside-card notes-card">
-          <div className="section-kicker">YOUR RESEARCH</div>
-          <h3>Research notes</h3>
-          <label>SWOT / Company overview<textarea value={notes.swot ?? ''} onChange={(event) => updateNote('swot', event.target.value)} placeholder="Add your own research…" /></label>
-          <label>Competitors and comparison<textarea value={notes.competitors ?? ''} onChange={(event) => updateNote('competitors', event.target.value)} placeholder="Competitors, relative size, and performance…" /></label>
-          <label>Trade plan / portfolio adjustments<textarea value={notes.plan ?? ''} onChange={(event) => updateNote('plan', event.target.value)} placeholder="Personal planning only — not a recommendation…" /></label>
-          <small>Saved locally in your browser.</small>
-        </div>
-      </aside>
+        <section className="research-panel" aria-live="polite">
+          <div className="panel-heading">
+            <div>
+              <h3>AI Analysis</h3>
+            </div>
+            {aiAnalysis && (
+              <span className="research-meta">
+                Updated {new Date(aiAnalysis.generated_at).toLocaleString()}
+              </span>
+            )}
+          </div>
+          <p className="ai-disclosure">
+            Informational analysis only—not investment advice or a buy/sell recommendation. Unsupported facts remain unavailable.
+          </p>
+
+          <div className="research-ai-grid">
+            <section className="research-card">
+              <h4>SWOT analysis</h4>
+              {aiLoading && <LoadingState />}
+              {aiError && <div className="error-banner">{aiError}</div>}
+              {aiAnalysis && (
+                <div className="swot-grid">
+                  {swotCategories.map((category) => {
+                      const items = aiAnalysis.swot[category.key]
+                    return (
+                      <section className="swot-category" key={category.key}>
+                        <h5>{category.label}</h5>
+                        {items.length > 0 ? (
+                          <ul>
+                            {items.map((item, index) => (
+                              <li key={`${category.key}-${index}`}>
+                                <strong>{item.point}</strong>
+                                <small>Evidence: {item.evidence}</small>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : <p className="research-empty">No verified source evidence available.</p>}
+                      </section>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className="research-card">
+              <h4>Trade plan</h4>
+              {aiLoading && <LoadingState />}
+              {aiError && <p className="research-empty">The trade plan is unavailable until AI Analysis succeeds.</p>}
+              {aiAnalysis && aiAnalysis.trade_plan.length > 0 ? (
+                <ul className="trade-plan-list">
+                  {aiAnalysis.trade_plan.map((item, index) => (
+                    <li key={`trade-check-${index}`}>
+                      <span className={`check-status check-${item.status}`}>{item.status.replace('_', ' ')}</span>
+                      <strong>{item.check}</strong>
+                      <small>Evidence: {item.evidence}</small>
+                    </li>
+                  ))}
+                </ul>
+              ) : aiAnalysis ? (
+                <p className="research-empty">No plan points could be verified from the available data.</p>
+              ) : null}
+            </section>
+          </div>
+          <p className="research-disclaimer">
+            This analysis does not provide entries, exits, targets, position sizing, or buy/sell advice.
+          </p>
+        </section>
+      </div>
     </div>
   )
 }
 
 function AnalysisSectionView({ section }: { section: AnalysisSection }) {
   const [open, setOpen] = useState(true)
+  const index = ['identity', 'performance', 'price-action', 'allocation'].indexOf(section.id)
   return (
     <div className="criteria-section">
       <button className="criteria-heading" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
-        <span className="criteria-index">{section.id === 'identity' ? '01' : section.id === 'performance' ? '02' : section.id === 'company' ? '03' : section.id === 'price-action' ? '04' : section.id === 'allocation' ? '05' : '06'}</span>
+        <span className="criteria-index">{String(index + 1).padStart(2, '0')}</span>
         <strong>{section.title}</strong>
-        <span className="criteria-count">{section.items.length} items</span>
         <span className="chevron">{open ? '−' : '+'}</span>
       </button>
       {open && (
@@ -1031,40 +1281,106 @@ function metricValue(label: string, value: number): string {
 function PriceChart({
   candles,
   timeframe,
-  pivotLevels,
   indicatorSettings,
 }: {
   candles: StockReport['history']
   timeframe: 'week' | 'day'
-  pivotLevels: StockReport['pivot_levels']
   indicatorSettings: StockReport['indicator_settings']
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<IChartApi | null>(null)
+  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
+  const [maxHistorySnapshot, setMaxHistorySnapshot] = useState<{
+    candles: StockReport['history']
+    timeframe: 'week' | 'day'
+    indicatorSettings: StockReport['indicator_settings']
+  } | null>(null)
+  const fibLinesRef = useRef<IPriceLine[]>([])
+  const manualLineLinesRef = useRef<IPriceLine[]>([])
+  const drawingFibRef = useRef(false)
+  const firstFibPriceRef = useRef<number | null>(null)
+  const drawingLineRef = useRef(false)
+  const [drawingFib, setDrawingFib] = useState(false)
+  const [hasFirstFibPoint, setHasFirstFibPoint] = useState(false)
+  const [hasFibLevels, setHasFibLevels] = useState(false)
+  const [drawingLine, setDrawingLine] = useState(false)
+  const [manualLineCount, setManualLineCount] = useState(0)
+  const [toolStatus, setToolStatus] = useState('')
   const safeCandles = useMemo(
     () => candles.filter((item) => item.open != null && item.high != null && item.low != null && item.close != null),
     [candles],
   )
+  const defaultVisibleRange = useMemo(() => {
+    if (safeCandles.length < 2) return null
+    const firstCandleDate = safeCandles[0].date
+    const lastCandleDate = safeCandles[safeCandles.length - 1].date
+    const startDate = new Date(`${lastCandleDate}T00:00:00.000Z`)
+    startDate.setUTCFullYear(startDate.getUTCFullYear() - (timeframe === 'day' ? 1 : 2))
+    const requestedStartDate = startDate.toISOString().slice(0, 10)
+    const visibleStartDate = requestedStartDate < firstCandleDate ? firstCandleDate : requestedStartDate
+    return {
+      from: visibleStartDate as Time,
+      to: lastCandleDate as Time,
+    }
+  }, [safeCandles, timeframe])
+  const isShowingMaxHistory =
+    maxHistorySnapshot?.candles === candles
+    && maxHistorySnapshot.timeframe === timeframe
+    && maxHistorySnapshot.indicatorSettings === indicatorSettings
+  const atr = useMemo(() => {
+    const ranges = safeCandles.flatMap((item, index) => {
+      if (index === 0) return []
+      const previousClose = safeCandles[index - 1].close as number
+      return [Math.max(
+        (item.high as number) - (item.low as number),
+        Math.abs((item.high as number) - previousClose),
+        Math.abs((item.low as number) - previousClose),
+      )]
+    })
+    const recentRanges = ranges.slice(-indicatorSettings.atr_period)
+    return recentRanges.length === indicatorSettings.atr_period
+      ? recentRanges.reduce((total, range) => total + range, 0) / recentRanges.length
+      : null
+  }, [indicatorSettings.atr_period, safeCandles])
+  const relativeVolume = useMemo(() => {
+    const currentVolume = safeCandles[safeCandles.length - 1]?.volume
+    const priorVolumes = safeCandles
+      .slice(-(indicatorSettings.average_volume_period + 1), -1)
+      .flatMap((item) => item.volume == null ? [] : [item.volume])
+    if (currentVolume == null || priorVolumes.length !== indicatorSettings.average_volume_period) return null
+    const average = priorVolumes.reduce((total, volume) => total + volume, 0) / priorVolumes.length
+    return average > 0 ? currentVolume / average : null
+  }, [indicatorSettings.average_volume_period, safeCandles])
 
   useEffect(() => {
     const element = containerRef.current
     if (!element || safeCandles.length === 0) return
     const chart = createChart(element, {
       width: element.clientWidth,
-      height: 360,
+      height: element.clientHeight || 440,
       layout: { background: { type: ColorType.Solid, color: '#0b1220' }, textColor: '#aabbd4' },
       grid: { vertLines: { color: '#17243a' }, horzLines: { color: '#17243a' } },
       rightPriceScale: { borderColor: '#263957', scaleMargins: { top: 0.08, bottom: 0.25 } },
-      timeScale: { borderColor: '#263957', timeVisible: false },
+      timeScale: { borderColor: '#263957', timeVisible: false, minBarSpacing: 0.05 },
+      handleScroll: {
+        mouseWheel: false,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
       crosshair: { vertLine: { color: '#456b9f' }, horzLine: { color: '#456b9f' } },
     })
+    chartRef.current = chart
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#4e9aff',
-      downColor: '#ef6975',
-      borderUpColor: '#4e9aff',
-      borderDownColor: '#ef6975',
-      wickUpColor: '#4e9aff',
-      wickDownColor: '#ef6975',
+      upColor: '#26a69a',
+      downColor: '#ef5350',
+      borderUpColor: '#26a69a',
+      borderDownColor: '#ef5350',
+      wickUpColor: '#26a69a',
+      wickDownColor: '#ef5350',
     })
+    candleSeriesRef.current = candleSeries
     candleSeries.setData(
       safeCandles.map((item) => ({
         time: item.date as Time,
@@ -1084,7 +1400,7 @@ function PriceChart({
           : []
       })
     }
-    const movingAverageColors = ['#57a4ff', '#ae8cff', '#8ccfbe']
+    const movingAverageColors = ['#16a34a', '#ef4444', '#8ccfbe']
     indicatorSettings.moving_average_periods.forEach((period, index) => {
       chart.addSeries(LineSeries, {
         color: movingAverageColors[index % movingAverageColors.length],
@@ -1093,40 +1409,6 @@ function PriceChart({
         lastValueVisible: false,
       }).setData(movingAverage(period))
     })
-
-    const recent = safeCandles.slice(-indicatorSettings.support_resistance_period)
-    const lineForLevel = (value: number | null) =>
-      value == null
-        ? []
-        : recent.map((item) => ({ time: item.date as Time, value }))
-    const support = recent.length === indicatorSettings.support_resistance_period
-      ? Math.min(...recent.map((item) => item.low as number))
-      : null
-    const resistance = recent.length === indicatorSettings.support_resistance_period
-      ? Math.max(...recent.map((item) => item.high as number))
-      : null
-    chart.addSeries(LineSeries, { color: '#55c6ae', lineWidth: 1, priceLineVisible: false, lastValueVisible: false })
-      .setData(lineForLevel(support))
-    chart.addSeries(LineSeries, { color: '#f0a34f', lineWidth: 1, priceLineVisible: false, lastValueVisible: false })
-      .setData(lineForLevel(resistance))
-
-    if (timeframe === 'day') {
-      const pivotValues = [
-        pivotLevels.pivot,
-        pivotLevels.r1,
-        pivotLevels.r2,
-        pivotLevels.s1,
-        pivotLevels.s2,
-      ]
-      pivotValues.forEach((value) => {
-        chart.addSeries(LineSeries, {
-          color: '#d8c96a',
-          lineWidth: 1,
-          priceLineVisible: false,
-          lastValueVisible: false,
-        }).setData(lineForLevel(value))
-      })
-    }
 
     chart.addSeries(HistogramSeries, {
       priceScaleId: 'volume',
@@ -1140,44 +1422,214 @@ function PriceChart({
           : [{
               time: item.date as Time,
               value: item.volume,
-              color: (item.close ?? 0) >= (item.open ?? 0) ? '#294e78' : '#57333d',
+              color: (item.close ?? 0) >= (item.open ?? 0) ? 'rgba(38, 166, 154, .55)' : 'rgba(239, 83, 80, .55)',
             }],
       ),
     )
-    if (timeframe === 'day') {
-      let totalVolume = 0
-      const volumes = safeCandles.flatMap((item) => item.volume == null ? [] : [item])
-      const volumeAverages = volumes.flatMap((item, index) => {
-        totalVolume += item.volume as number
-        if (index >= indicatorSettings.average_volume_period) {
-          totalVolume -= volumes[index - indicatorSettings.average_volume_period].volume as number
+    let totalVolume = 0
+    const volumes = safeCandles.flatMap((item) => item.volume == null ? [] : [item])
+    const volumeAverages = volumes.flatMap((item, index) => {
+      totalVolume += item.volume as number
+      if (index >= indicatorSettings.average_volume_period) {
+        totalVolume -= volumes[index - indicatorSettings.average_volume_period].volume as number
+      }
+      return index >= indicatorSettings.average_volume_period - 1
+        ? [{ time: item.date as Time, value: totalVolume / indicatorSettings.average_volume_period }]
+        : []
+    })
+    chart.addSeries(LineSeries, {
+      priceScaleId: 'volume',
+      color: '#f0a34f',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    }).setData(volumeAverages)
+    const handleChartClick = (param: MouseEventParams<Time>) => {
+      if (!param.point) {
+        if (drawingFibRef.current || drawingLineRef.current) {
+          setToolStatus('Click inside the price area above the volume bars.')
         }
-        return index >= indicatorSettings.average_volume_period - 1
-          ? [{ time: item.date as Time, value: totalVolume / indicatorSettings.average_volume_period }]
-          : []
+        return
+      }
+      const selectedPrice = candleSeries.coordinateToPrice(param.point.y)
+      if (selectedPrice == null || !Number.isFinite(selectedPrice)) {
+        setToolStatus('Click inside the price area above the volume bars.')
+        return
+      }
+      if (drawingLineRef.current) {
+        const labelIndex = manualLineLinesRef.current.length + 1
+        const line = candleSeries.createPriceLine({
+          price: selectedPrice,
+          color: '#ffffff',
+          lineWidth: 2,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title: `Line ${labelIndex}`,
+        })
+        manualLineLinesRef.current.push(line)
+        setManualLineCount(manualLineLinesRef.current.length)
+        setToolStatus(`Line ${labelIndex} added at ${money(selectedPrice)}. Click again to add another.`)
+        return
+      }
+      if (!drawingFibRef.current) return
+      if (firstFibPriceRef.current == null) {
+        firstFibPriceRef.current = selectedPrice
+        setHasFirstFibPoint(true)
+        setToolStatus('First price selected. Click the second swing point.')
+        return
+      }
+
+      const low = Math.min(firstFibPriceRef.current, selectedPrice)
+      const high = Math.max(firstFibPriceRef.current, selectedPrice)
+      const range = high - low
+      if (range <= 0) {
+        setToolStatus('Choose two different price levels.')
+        return
+      }
+
+      fibLinesRef.current.forEach((line) => candleSeries.removePriceLine(line))
+      const fibonacciColors = ['#94a3b8', '#14b8a6', '#22c55e', '#eab308', '#f97316', '#ef4444', '#94a3b8']
+      fibLinesRef.current = indicatorSettings.fibonacci_retracement_levels.map((ratio, index) => {
+        const label = `${Number((ratio * 100).toFixed(1))}%`
+        return candleSeries.createPriceLine({
+          price: high - range * ratio,
+          color: fibonacciColors[index % fibonacciColors.length],
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `Fib ${label}`,
+        })
       })
-      chart.addSeries(LineSeries, {
-        priceScaleId: 'volume',
-        color: '#f0a34f',
-        lineWidth: 2,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      }).setData(volumeAverages)
+      firstFibPriceRef.current = null
+      setHasFirstFibPoint(false)
+      drawingFibRef.current = false
+      setDrawingFib(false)
+      setHasFibLevels(fibLinesRef.current.length > 0)
+      setToolStatus('Fibonacci retracement levels drawn.')
     }
+    chart.subscribeClick(handleChartClick)
     chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } })
-    chart.timeScale().fitContent()
+    if (defaultVisibleRange) {
+      chart.timeScale().setVisibleRange(defaultVisibleRange)
+    } else {
+      chart.timeScale().fitContent()
+    }
     const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width
-      if (width) chart.applyOptions({ width })
+      const { width, height } = entries[0]?.contentRect ?? { width: 0, height: 0 }
+      if (width && height) chart.applyOptions({ width, height })
     })
     observer.observe(element)
     return () => {
+      chart.unsubscribeClick(handleChartClick)
       observer.disconnect()
+      chartRef.current = null
+      candleSeriesRef.current = null
+      fibLinesRef.current = []
+      manualLineLinesRef.current = []
       chart.remove()
     }
-  }, [safeCandles, timeframe, pivotLevels, indicatorSettings])
+  }, [safeCandles, indicatorSettings, timeframe, defaultVisibleRange])
 
-  return safeCandles.length ? <div className="price-chart" ref={containerRef} /> : <div className="chart-empty">Not enough completed candles to display a chart.</div>
+  return (
+    <div className="chart-content">
+      <div className="chart-tool-controls">
+        <button
+          className={`button ${isShowingMaxHistory ? 'button-primary' : 'button-outline'}`}
+          type="button"
+          aria-pressed={isShowingMaxHistory}
+          disabled={safeCandles.length === 0}
+          onClick={() => {
+            const timeScale = chartRef.current?.timeScale()
+            if (!timeScale) return
+            if (isShowingMaxHistory) {
+              if (defaultVisibleRange) timeScale.setVisibleRange(defaultVisibleRange)
+              else timeScale.fitContent()
+              setMaxHistorySnapshot(null)
+            } else {
+              timeScale.fitContent()
+              setMaxHistorySnapshot({ candles, timeframe, indicatorSettings })
+            }
+          }}
+        >
+          Show max history
+        </button>
+        <button
+          className={`button ${drawingFib ? 'button-primary' : 'button-outline'}`}
+          type="button"
+          aria-pressed={drawingFib}
+          disabled={safeCandles.length === 0}
+          onClick={() => {
+            drawingLineRef.current = false
+            setDrawingLine(false)
+            if (drawingFib) {
+              drawingFibRef.current = false
+              firstFibPriceRef.current = null
+              setHasFirstFibPoint(false)
+              setDrawingFib(false)
+              setToolStatus('Fibonacci drawing cancelled.')
+              return
+            }
+            drawingFibRef.current = true
+            firstFibPriceRef.current = null
+            setHasFirstFibPoint(false)
+            setDrawingFib(true)
+            setToolStatus('Click the first swing point on the price chart.')
+          }}
+        >
+          {drawingFib ? 'Cancel drawing' : 'Draw Fibonacci'}
+        </button>
+        <button
+          className={`button ${drawingLine ? 'button-primary' : 'button-outline'}`}
+          type="button"
+          aria-pressed={drawingLine}
+          disabled={safeCandles.length === 0}
+          onClick={() => {
+            const nextMode = !drawingLine
+            drawingLineRef.current = nextMode
+            drawingFibRef.current = false
+            firstFibPriceRef.current = null
+            setDrawingLine(nextMode)
+            setDrawingFib(false)
+            setHasFirstFibPoint(false)
+            setToolStatus(nextMode ? 'Click the chart to draw a horizontal line. Click Draw line again to stop.' : 'Line drawing stopped.')
+          }}
+        >
+          Draw line
+        </button>
+        <button
+          className="button button-outline"
+          type="button"
+          disabled={!hasFibLevels && manualLineCount === 0}
+          onClick={() => {
+            fibLinesRef.current.forEach((line) => candleSeriesRef.current?.removePriceLine(line))
+            fibLinesRef.current = []
+            manualLineLinesRef.current.forEach((line) => candleSeriesRef.current?.removePriceLine(line))
+            manualLineLinesRef.current = []
+            setHasFibLevels(false)
+            setManualLineCount(0)
+            setToolStatus('Manual lines cleared.')
+          }}
+        >
+          Clear drawings
+        </button>
+        <span className="chart-tool-status" aria-live="polite">
+          {drawingFib && hasFirstFibPoint
+            ? 'Click the second swing point.'
+            : toolStatus}
+        </span>
+      </div>
+      {safeCandles.length ? (
+        <div className={`price-chart ${drawingFib || drawingLine ? 'drawing-fibonacci' : ''}`} ref={containerRef} />
+      ) : (
+        <div className="chart-empty">Not enough completed candles to display a chart.</div>
+      )}
+      <p className="chart-stats">
+        {timeframe === 'day' ? 'Daily' : 'Weekly'} ATR-{indicatorSettings.atr_period}: {atr == null ? 'N/A' : money(atr)}
+        {' · '}Relative volume: {relativeVolume == null ? 'N/A' : `${relativeVolume.toFixed(2)}×`}
+        {' · '}Completed candles only
+      </p>
+    </div>
+  )
 }
 
 function MiniChart({ history, positive }: { history: StockReport['history']; positive: boolean }) {
@@ -1207,148 +1659,98 @@ function ScreenerPage({
   watchlist: string[]
   onAnalyze: (symbol: string) => void
 }) {
-  const [filters, setFilters] = useState<ScreenerFilters>(defaultFilters)
   const [data, setData] = useState<ScreenerResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [refreshToken, setRefreshToken] = useState(0)
+  const watchlistKey = watchlist.join(',')
+  const visibleData = watchlistKey ? data : { scanned: 0, matches: [], errors: [] }
+  const visibleError = watchlistKey ? error : ''
+  const visibleLoading = Boolean(watchlistKey) && loading
 
   useEffect(() => {
     if (!rules) return
-    setFilters((current) => ({
-      ...current,
-      price_threshold: rules.criteria.price_below_usd,
-      min_average_volume: rules.criteria.average_volume_3m_min,
-      min_year_range_ratio: rules.criteria.year_range_ratio_watch,
-    }))
-  }, [rules])
+    if (!watchlistKey) return
 
-  function setFilter<K extends keyof ScreenerFilters>(key: K, value: ScreenerFilters[K]) {
-    setFilters((current) => ({ ...current, [key]: value }))
-  }
-
-  async function runScreener(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+    const controller = new AbortController()
     setLoading(true)
     setError('')
-    try {
-      const response = await request<ScreenerResponse>('/api/screener', {
+    request<ScreenerResponse>('/api/screener', {
         method: 'POST',
+        signal: controller.signal,
         body: JSON.stringify({
-          symbols: watchlist,
+          symbols: watchlistKey.split(','),
           filters: {
-            ...filters,
-            min_average_volume:
-              filters.min_average_volume === '' ? null : Number(filters.min_average_volume),
-            min_short_percent: filters.min_short_percent === '' ? null : Number(filters.min_short_percent),
-            max_float_shares: filters.max_float_shares === '' ? null : Number(filters.max_float_shares),
-            min_year_range_ratio:
-              filters.min_year_range_ratio === '' ? null : Number(filters.min_year_range_ratio),
-            market_cap_bucket: filters.market_cap_bucket || null,
-            trend: filters.trend || null,
+            price_mode: 'any',
+            price_threshold: rules.criteria.price_below_usd,
+            market_cap_bucket: null,
+            min_average_volume: rules.criteria.average_volume_3m_min,
+            min_short_percent: null,
+            max_float_shares: rules.criteria.float_shares_watch,
+            min_year_range_ratio: rules.criteria.year_range_ratio_watch,
+            trend: null,
           },
         }),
       })
-      setData(response)
-    } catch (requestError) {
-      setError((requestError as Error).message)
-    } finally {
-      setLoading(false)
-    }
-  }
+      .then(setData)
+      .catch((requestError: Error) => {
+        if (requestError.name !== 'AbortError') setError(requestError.message)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
+  }, [refreshToken, rules, watchlistKey])
 
   return (
     <section className="view-section">
       <div className="section-title-row">
         <div>
-          <div className="section-kicker">COURSE-BASED FILTERS</div>
+          <div className="section-kicker">SCREENER FILTERS</div>
           <h2>Stock screener</h2>
-          <p className="section-description">Choose filters from the supplied course criteria. Missing data never counts as a match.</p>
+          <p className="section-description">Automatically scanned against configured criteria. Missing data never counts as a match.</p>
         </div>
       </div>
 
-      <form className="screener-panel" onSubmit={(event) => void runScreener(event)}>
-        <div className="filter-grid">
-          <label className="filter-control">
-            <span>Price range</span>
-            <select value={filters.price_mode} onChange={(event) => setFilter('price_mode', event.target.value as ScreenerFilters['price_mode'])}>
-              <option value="any">Any price</option>
-              <option value="below">Below ${filters.price_threshold}</option>
-              <option value="above">${filters.price_threshold} and above</option>
-            </select>
-            <small>The course flags stocks below $10 for special consideration.</small>
-          </label>
-          <label className="filter-control">
-            <span>Market capitalization</span>
-            <select value={filters.market_cap_bucket} onChange={(event) => setFilter('market_cap_bucket', event.target.value)}>
-              <option value="">All categories</option>
-              <option value="Mega Cap">Mega · over $100B</option>
-              <option value="Large Cap">Large · $10B–$100B</option>
-              <option value="Medium Cap">Medium · $2B–$10B</option>
-              <option value="Small Cap">Small · $250M–$2B</option>
-              <option value="Tiny Cap">Tiny · below $250M</option>
-            </select>
-            <small>Market-cap ranges from the supplied criteria sheet.</small>
-          </label>
-          <label className="filter-control">
-            <span>Minimum average volume (3 months)</span>
-            <input type="number" min="0" step="50000" value={filters.min_average_volume} onChange={(event) => setFilter('min_average_volume', event.target.value === '' ? '' : Number(event.target.value))} />
-            <small>The course specifies 250,000 shares per day.</small>
-          </label>
-          <label className="filter-control">
-            <span>Minimum short interest (% of float)</span>
-            <input type="number" min="0" step="1" placeholder="No minimum" value={filters.min_short_percent} onChange={(event) => setFilter('min_short_percent', event.target.value === '' ? '' : Number(event.target.value))} />
-            <small>Above 10% is flagged as volatile in the course.</small>
-          </label>
-          <label className="filter-control">
-            <span>Maximum float</span>
-            <select value={filters.max_float_shares} onChange={(event) => setFilter('max_float_shares', event.target.value === '' ? '' : Number(event.target.value))}>
-              <option value="">No maximum</option>
-              {(rules?.criteria.max_filter_options.float_shares ?? [50_000_000, 30_000_000, 10_000_000]).map((value) => (
-                <option key={value} value={value}>{compact(value)} shares or fewer</option>
-              ))}
-            </select>
-            <small>The course highlights float below 50M, especially below 10M.</small>
-          </label>
-          <label className="filter-control">
-            <span>Minimum 52-week range ratio</span>
-            <input type="number" min="0" step="0.1" value={filters.min_year_range_ratio} onChange={(event) => setFilter('min_year_range_ratio', event.target.value === '' ? '' : Number(event.target.value))} />
-            <small>52-week high ÷ low; 2× or higher.</small>
-          </label>
-          <label className="filter-control">
-            <span>Trend direction</span>
-            <select value={filters.trend} onChange={(event) => setFilter('trend', event.target.value)}>
-              <option value="">Any trend</option>
-              <option value="Rising">Rising</option>
-              <option value="Falling">Falling</option>
-              <option value="Mixed">Mixed</option>
-            </select>
-            <small>Calculated using SMA50 and SMA200.</small>
-          </label>
-        </div>
-        <div className="screener-footer">
-          <span>Scanning {watchlist.length} symbols in your watchlist.</span>
-          <button className="button button-primary" type="submit" disabled={loading || watchlist.length === 0}>
-            {loading ? 'Scanning…' : 'Run screener'} <span>→</span>
+      <section className="screener-panel">
+        <div className="panel-heading">
+          <div><div className="section-kicker">DEFAULT SCREENING SETTINGS</div><h3>Applied criteria</h3></div>
+          <button className="button button-outline" type="button" onClick={() => setRefreshToken((value) => value + 1)} disabled={visibleLoading || !rules || watchlist.length === 0}>
+            {visibleLoading ? 'Scanning…' : 'Refresh scan'}
           </button>
         </div>
-      </form>
+        {rules ? (
+          <div className="screener-criteria-grid">
+            <div><span>Price threshold</span><strong>Below {money(rules.criteria.price_below_usd)} is flagged for review</strong></div>
+            <div><span>Average volume</span><strong>At least {compact(rules.criteria.average_volume_3m_min)} shares</strong></div>
+            <div><span>Float</span><strong>{compact(rules.criteria.float_shares_watch)} shares or less</strong></div>
+            <div><span>52-week range ratio</span><strong>{rules.criteria.year_range_ratio_watch}× or higher</strong></div>
+            <div><span>Short interest</span><strong>Above {rules.criteria.short_percent_float_watch}% flagged for review</strong></div>
+          </div>
+        ) : <LoadingState />}
+        <p className="screener-scope">Scanning {watchlist.length} symbols in your watchlist. Add or remove symbols from Watchlists to change the scan universe.</p>
+      </section>
 
-      {error && <div className="error-banner">{error}</div>}
-      {data && (
+      {visibleError && <div className="error-banner">{visibleError}</div>}
+      {visibleLoading && <LoadingState />}
+      {visibleData && (
         <section className="results-panel">
           <div className="panel-heading">
-            <div><div className="section-kicker">SCAN RESULTS</div><h3>{data.matches.length} matches out of {data.scanned}</h3></div>
+            <div><div className="section-kicker">SCAN RESULTS</div><h3>{visibleData.matches.length} matches out of {visibleData.scanned}</h3></div>
             <span className="subtle-count">No score or probability</span>
           </div>
-          {data.errors.map((item) => <div className="inline-warning" key={item.symbol}>{item.symbol}: {item.message}</div>)}
-          {!data.matches.length ? (
-            <EmptyState title="No matches found" message="Adjust your filters or add symbols to your watchlist." />
+          {visibleData.errors.map((item) => <div className="inline-warning" key={item.symbol}>{item.symbol}: {item.message}</div>)}
+          {!visibleData.matches.length ? (
+            <EmptyState
+              title={watchlist.length === 0 ? 'Your watchlist is empty' : 'No matches found'}
+              message={watchlist.length === 0 ? 'Add stocks to your watchlist to scan them.' : 'No watchlist stocks currently meet all available criteria.'}
+            />
           ) : (
             <div className="table-scroll">
               <table className="stock-table">
                 <thead><tr><th>Stock</th><th>Close</th><th>Daily change</th><th>Trend</th><th>Avg. volume</th><th>Short %</th><th>52-week range</th><th /></tr></thead>
                 <tbody>
-                  {data.matches.map((stock) => (
+                  {visibleData.matches.map((stock) => (
                     <tr key={stock.symbol}>
                       <td><button className="table-symbol" onClick={() => onAnalyze(stock.symbol)}>{stock.symbol}<small>{stock.name}</small></button></td>
                       <td>{money(stock.price)}</td>
@@ -1363,7 +1765,7 @@ function ScreenerPage({
                 </tbody>
               </table>
               <div className="match-reasons">
-                {data.matches.map((stock) => (
+                {visibleData.matches.map((stock) => (
                   <div key={stock.symbol}><strong>{stock.symbol}</strong>{stock.match_reasons?.join(' · ') || 'Matched selected criteria'}</div>
                 ))}
               </div>

@@ -24,6 +24,14 @@ class CacheStore(Protocol):
         captured_at: str,
     ) -> None: ...
 
+    def get_universe_sync(self, universe: str) -> str | None: ...
+
+    def sync_sp500_stocks(
+        self, stocks: list[tuple[str, str, str]], synced_at: str
+    ) -> None: ...
+
+    def get_sp500_stocks(self) -> list[dict[str, str]]: ...
+
 
 class SQLiteCache:
     def __init__(self, path: Path) -> None:
@@ -37,6 +45,25 @@ class SQLiteCache:
                         cache_key TEXT PRIMARY KEY,
                         payload TEXT NOT NULL,
                         expires_at REAL NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS stocks (
+                        ticker TEXT PRIMARY KEY,
+                        company_name TEXT NOT NULL,
+                        sector TEXT NOT NULL,
+                        is_sp500 INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS universe_sync_metadata (
+                        universe TEXT PRIMARY KEY,
+                        last_synced_at TEXT NOT NULL
                     )
                     """
                 )
@@ -107,6 +134,58 @@ class SQLiteCache:
                     (symbol, week, short_percent_float, shares_short, captured_at),
                 )
 
+    def get_universe_sync(self, universe: str) -> str | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT last_synced_at FROM universe_sync_metadata WHERE universe = ?",
+                (universe,),
+            ).fetchone()
+        return str(row[0]) if row else None
+
+    def sync_sp500_stocks(
+        self, stocks: list[tuple[str, str, str]], synced_at: str
+    ) -> None:
+        with closing(self._connect()) as connection:
+            with connection:
+                connection.execute("UPDATE stocks SET is_sp500 = 0 WHERE is_sp500 = 1")
+                connection.executemany(
+                    """
+                    INSERT INTO stocks
+                    (ticker, company_name, sector, is_sp500, updated_at)
+                    VALUES (?, ?, ?, 1, ?)
+                    ON CONFLICT(ticker) DO UPDATE SET
+                        company_name = excluded.company_name,
+                        sector = excluded.sector,
+                        is_sp500 = 1,
+                        updated_at = excluded.updated_at
+                    """,
+                    [(ticker, name, sector, synced_at) for ticker, name, sector in stocks],
+                )
+                connection.execute(
+                    """
+                    INSERT INTO universe_sync_metadata (universe, last_synced_at)
+                    VALUES ('sp500', ?)
+                    ON CONFLICT(universe) DO UPDATE SET
+                        last_synced_at = excluded.last_synced_at
+                    """,
+                    (synced_at,),
+                )
+
+    def get_sp500_stocks(self) -> list[dict[str, str]]:
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                """
+                SELECT ticker, company_name, sector
+                FROM stocks
+                WHERE is_sp500 = 1
+                ORDER BY ticker
+                """
+            ).fetchall()
+        return [
+            {"ticker": str(ticker), "company_name": str(name), "sector": str(sector)}
+            for ticker, name, sector in rows
+        ]
+
 
 class PostgresCache:
     def __init__(self, database_url: str) -> None:
@@ -123,6 +202,32 @@ class PostgresCache:
                     cache_key TEXT PRIMARY KEY,
                     payload TEXT NOT NULL,
                     expires_at DOUBLE PRECISION NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stocks (
+                    ticker TEXT PRIMARY KEY,
+                    company_name TEXT NOT NULL,
+                    sector TEXT NOT NULL,
+                    is_sp500 BOOLEAN NOT NULL DEFAULT FALSE,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
+            )
+            connection.execute(
+                """
+                ALTER TABLE stocks
+                    ADD COLUMN IF NOT EXISTS is_sp500 BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS universe_sync_metadata (
+                    universe TEXT PRIMARY KEY,
+                    last_synced_at TIMESTAMPTZ NOT NULL
                 )
                 """
             )
@@ -190,3 +295,57 @@ class PostgresCache:
                 """,
                 (symbol, week, short_percent_float, shares_short, captured_at),
             )
+
+    def get_universe_sync(self, universe: str) -> str | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT last_synced_at FROM universe_sync_metadata WHERE universe = %s",
+                (universe,),
+            ).fetchone()
+        return row[0].isoformat() if row else None
+
+    def sync_sp500_stocks(
+        self, stocks: list[tuple[str, str, str]], synced_at: str
+    ) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE stocks SET is_sp500 = FALSE WHERE is_sp500 = TRUE"
+            )
+            with connection.cursor() as cursor:
+                cursor.executemany(
+                    """
+                    INSERT INTO stocks
+                        (ticker, company_name, sector, is_sp500, updated_at)
+                    VALUES (%s, %s, %s, TRUE, %s)
+                    ON CONFLICT (ticker) DO UPDATE SET
+                        company_name = EXCLUDED.company_name,
+                        sector = EXCLUDED.sector,
+                        is_sp500 = TRUE,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    [(ticker, name, sector, synced_at) for ticker, name, sector in stocks],
+                )
+            connection.execute(
+                """
+                INSERT INTO universe_sync_metadata (universe, last_synced_at)
+                VALUES ('sp500', %s)
+                ON CONFLICT (universe) DO UPDATE SET
+                    last_synced_at = EXCLUDED.last_synced_at
+                """,
+                (synced_at,),
+            )
+
+    def get_sp500_stocks(self) -> list[dict[str, str]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT ticker, company_name, sector
+                FROM stocks
+                WHERE is_sp500 = TRUE
+                ORDER BY ticker
+                """
+            ).fetchall()
+        return [
+            {"ticker": str(ticker), "company_name": str(name), "sector": str(sector)}
+            for ticker, name, sector in rows
+        ]

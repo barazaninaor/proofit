@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import yaml
@@ -14,15 +17,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .cache import CacheStore, PostgresCache, SQLiteCache
+from .finviz import FinvizProvider, FinvizProviderError
 from .gemini_analysis import (
     CourseMaterialError,
     GeminiAnalysisError,
     GeminiNotConfigured,
-    generate_stock_analysis,
     gemini_configuration,
+    generate_stock_analysis,
 )
 from .provider import DataProviderError, YFinanceProvider
 from .rules import analyze_stock, complete_weekly_candles, matches_screener
+from .universe import sync_sp500_if_due
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,9 +47,58 @@ provider = YFinanceProvider(
     stock_ttl=int(CONFIG["cache"]["stock_seconds"]),
     symbols_ttl=int(CONFIG["cache"]["symbols_seconds"]),
     fallback_symbols_ttl=int(CONFIG["cache"]["fallback_symbols_seconds"]),
+    benchmark_history_ttl=int(CONFIG["cache"]["benchmark_history_seconds"]),
+    financials_ttl=int(CONFIG["cache"]["financials_seconds"]),
+    financials_fallback_ttl=int(CONFIG["cache"]["financials_fallback_seconds"]),
 )
+finviz_provider = FinvizProvider(
+    cache,
+    peer_ttl_seconds=int(CONFIG["cache"]["peer_seconds"]),
+)
+market_scan_lock = Lock()
 
-app = FastAPI(title="Proofit Stock Screener API", version="0.1.0")
+
+async def _sp500_sync_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(
+                sync_sp500_if_due,
+                cache,
+                int(CONFIG["market_movers"]["minimum_constituents"]),
+            )
+            retry_delay = 24 * 60 * 60
+        except Exception:
+            LOGGER.exception("Scheduled S&P 500 constituent sync failed.")
+            retry_delay = 60 * 60
+        await asyncio.sleep(retry_delay)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        await asyncio.to_thread(
+            sync_sp500_if_due,
+            cache,
+            int(CONFIG["market_movers"]["minimum_constituents"]),
+        )
+    except Exception:
+        LOGGER.exception("Startup S&P 500 constituent sync failed.")
+    sync_task = asyncio.create_task(_sp500_sync_loop())
+    try:
+        yield
+    finally:
+        sync_task.cancel()
+        try:
+            await sync_task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(
+    title="Proofit Stock Screener API",
+    version="0.1.0",
+    lifespan=lifespan,
+)
 cors_origins = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
@@ -78,14 +132,40 @@ class ScreenerRequest(BaseModel):
     symbols: list[str] | None = None
     filters: ScreenerFilters = Field(default_factory=ScreenerFilters)
 
-
-class AIAnalysisRequest(BaseModel):
-    notes: str = Field(default="", max_length=5_000)
-
-
-def _stock_report(symbol: str) -> dict[str, Any]:
+def _stock_report(symbol: str, include_analysis_data: bool = False) -> dict[str, Any]:
     raw = provider.get_stock(symbol)
+    if include_analysis_data:
+        benchmark_settings = CONFIG["market_benchmarks"]
+        sector_benchmark = (
+            benchmark_settings.get("industries", {}).get(raw.get("industry"))
+            or benchmark_settings.get("sectors", {}).get(raw.get("sector"))
+        )
+        benchmark_symbols = list(
+            dict.fromkeys(
+                item
+                for item in (benchmark_settings["market"], sector_benchmark)
+                if item
+            )
+        )
+        try:
+            raw["benchmark_histories"] = provider.get_benchmark_histories(
+                benchmark_symbols,
+                period=str(CONFIG["analysis"]["correlation_period"]),
+            )
+        except DataProviderError as error:
+            LOGGER.warning("Could not retrieve benchmark histories for %s: %s", symbol, error)
+            raw["benchmark_histories"] = {}
+        fundamentals = provider.get_analysis_fundamentals(symbol)
+        raw.update(fundamentals)
+        raw.setdefault("warnings", []).extend(fundamentals["fundamental_warnings"])
     report = analyze_stock(raw, CONFIG)
+    for field in (
+        "benchmark_histories",
+        "quarterly_financials",
+        "earnings_dates",
+        "fundamental_warnings",
+    ):
+        report.pop(field, None)
     report["weekly_history"] = complete_weekly_candles(raw["history"])
     return report
 
@@ -106,6 +186,14 @@ def _reports(symbols: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, s
     return reports, errors
 
 
+def _compact_report(report: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **report,
+        "history": report["history"][-60:],
+        "weekly_history": report["weekly_history"][-52:],
+    }
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -116,7 +204,7 @@ def rules() -> dict[str, Any]:
     return {
         "criteria": CONFIG["criteria"],
         "watchlist": CONFIG["watchlist"],
-        "course_watchlist": CONFIG["course_watchlist"],
+        "reference_watchlist": CONFIG["reference_watchlist"],
     }
 
 
@@ -133,20 +221,43 @@ def symbols(q: str = Query(min_length=1, max_length=12)) -> dict[str, Any]:
 @app.get("/api/stocks/{symbol}")
 def stock(symbol: str) -> dict[str, Any]:
     try:
-        return _stock_report(symbol)
+        return _stock_report(symbol, include_analysis_data=True)
     except DataProviderError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
 
 
+@app.get("/api/stocks/{symbol}/peers")
+def stock_peers(symbol: str) -> dict[str, Any]:
+    try:
+        peer_symbols = finviz_provider.get_peers(symbol)
+    except FinvizProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+
+    reports, errors = _reports(peer_symbols)
+    reports_by_symbol = {report["symbol"]: report for report in reports}
+    ordered_reports = [
+        _compact_report(reports_by_symbol[peer_symbol])
+        for peer_symbol in peer_symbols
+        if peer_symbol in reports_by_symbol
+    ]
+    return {
+        "symbol": symbol.strip().upper(),
+        "source": "Finviz",
+        "peer_symbols": peer_symbols,
+        "stocks": ordered_reports,
+        "errors": errors,
+    }
+
+
 @app.post("/api/stocks/{symbol}/ai-analysis")
-def ai_analyze_stock(symbol: str, request: AIAnalysisRequest) -> dict[str, str]:
+def ai_analyze_stock(symbol: str) -> dict[str, Any]:
     try:
         if not gemini_configuration()["configured"]:
             raise GeminiNotConfigured(
                 "Gemini is not configured. Add GEMINI_API_KEY to the project .env file."
             )
-        report = _stock_report(symbol)
-        analysis = generate_stock_analysis(report, request.notes)
+        report = _stock_report(symbol, include_analysis_data=True)
+        analysis = generate_stock_analysis(report)
     except GeminiNotConfigured as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except DataProviderError as error:
@@ -164,23 +275,145 @@ def ai_analyze_stock(symbol: str, request: AIAnalysisRequest) -> dict[str, str]:
 
 @app.get("/api/hot")
 def hot(symbols: str | None = Query(default=None)) -> dict[str, Any]:
-    requested = (
-        [part for part in symbols.split(",") if part.strip()]
-        if symbols
-        else CONFIG["watchlist"]
+    if symbols:
+        requested = [part for part in symbols.split(",") if part.strip()]
+        results, errors = _reports(requested[:30])
+        results.sort(
+            key=lambda item: abs(item["change_percent"])
+            if item["change_percent"] is not None
+            else -1,
+            reverse=True,
+        )
+        compact_results = [_compact_report(item) for item in results]
+        return {
+            "as_of": max(
+                (item["history"][-1]["date"] for item in compact_results), default=None
+            ),
+            "stocks": compact_results,
+            "errors": errors,
+        }
+
+    with market_scan_lock:
+        return _market_scan_response()
+
+
+def _market_scan_response() -> dict[str, Any]:
+    mover_settings = CONFIG["market_movers"]
+    universe_filter = str(mover_settings["universe_filter"])
+    min_move = float(mover_settings["min_daily_move_percent"])
+    min_relative_volume = float(mover_settings["min_relative_volume"])
+    average_volume_period = int(CONFIG["indicators"]["average_volume_period"])
+    scan_cache_key = (
+        f"market-scan:v3:{universe_filter}:{min_move:g}:"
+        f"{min_relative_volume:g}:{average_volume_period}"
     )
-    results, errors = _reports(requested[:30])
-    results.sort(
-        key=lambda item: abs(item["change_percent"])
-        if item["change_percent"] is not None
-        else -1,
+    cached_scan = cache.get(scan_cache_key)
+    if (
+        isinstance(cached_scan, dict)
+        and isinstance(cached_scan.get("stocks"), list)
+        and isinstance(cached_scan.get("market_scan"), dict)
+    ):
+        return cached_scan
+
+    try:
+        constituents = cache.get_sp500_stocks()
+        if len(constituents) < int(mover_settings["minimum_constituents"]):
+            raise HTTPException(
+                status_code=503,
+                detail="S&P 500 constituents are not available yet; retry shortly.",
+            )
+        universe_symbols = [stock["ticker"] for stock in constituents]
+        history_by_symbol = provider.get_daily_histories(
+            universe_symbols,
+            period=str(mover_settings["history_period"]),
+            batch_size=int(mover_settings["history_batch_size"]),
+        )
+    except HTTPException:
+        raise
+    except DataProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+
+    screening_reports = {
+        symbol: analyze_stock(
+            {"symbol": symbol, "history": history, "warnings": [], "news": []},
+            CONFIG,
+        )
+        for symbol, history in history_by_symbol.items()
+        if len(history) >= 2
+    }
+    candidate_symbols = [
+        symbol
+        for symbol, report in screening_reports.items()
+        if report["relative_volume"] is not None
+        and report["change_percent"] is not None
+        and report["relative_volume"] > min_relative_volume
+        and abs(report["change_percent"]) >= min_move
+    ]
+    stocks_by_symbol = {stock["ticker"]: stock for stock in constituents}
+    reports = []
+    for symbol in candidate_symbols:
+        constituent = stocks_by_symbol[symbol]
+        history = history_by_symbol[symbol]
+        report = analyze_stock(
+            {
+                "symbol": symbol,
+                "name": constituent["company_name"],
+                "sector": constituent["sector"],
+                "history": history,
+                "warnings": [],
+                "news": [],
+            },
+            CONFIG,
+        )
+        report["weekly_history"] = complete_weekly_candles(history)
+        reports.append(report)
+    errors: list[dict[str, str]] = []
+    gainers = sorted(
+        (
+            report for report in reports
+            if report["change_percent"] is not None
+            and report["change_percent"] >= min_move
+            and report["relative_volume"] is not None
+            and report["relative_volume"] > min_relative_volume
+        ),
+        key=lambda report: report["change_percent"],
         reverse=True,
     )
-    return {
-        "as_of": max((item["history"][-1]["date"] for item in results), default=None),
+    losers = sorted(
+        (
+            report for report in reports
+            if report["change_percent"] is not None
+            and report["change_percent"] <= -min_move
+            and report["relative_volume"] is not None
+            and report["relative_volume"] > min_relative_volume
+        ),
+        key=lambda report: report["change_percent"],
+    )
+    results = [_compact_report(report) for report in gainers + losers]
+    as_of = max(
+        (history[-1]["date"] for history in history_by_symbol.values() if history),
+        default=None,
+    )
+    scanned_count = len(screening_reports)
+    response = {
+        "as_of": as_of,
         "stocks": results,
         "errors": errors,
+        "market_scan": {
+            "universe": str(mover_settings["universe_label"]),
+            "universe_size": len(universe_symbols),
+            "scanned_count": scanned_count,
+            "unavailable_count": len(universe_symbols) - len(history_by_symbol),
+            "minimum_daily_move_percent": min_move,
+            "minimum_relative_volume": min_relative_volume,
+        },
     }
+    cache.set(
+        scan_cache_key,
+        response,
+        int(CONFIG["cache"]["market_scan_seconds"]),
+    )
+    return response
 
 
 @app.post("/api/screener")
@@ -203,4 +436,8 @@ def screener(request: ScreenerRequest) -> dict[str, Any]:
         if matches_filter:
             report["match_reasons"] = reasons
             matches.append(report)
-    return {"scanned": len(symbols_to_scan), "matches": matches, "errors": errors}
+    return {
+        "scanned": len(symbols_to_scan),
+        "matches": [_compact_report(item) for item in matches],
+        "errors": errors,
+    }

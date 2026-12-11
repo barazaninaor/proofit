@@ -20,9 +20,37 @@ Fields checked:
 - Fundamentals: market cap, shares outstanding, float, short interest,
   short percentage of float, P/E ratios, and beta.
 - Historical reference: 52-week high and low.
+- Analysis details: quarterly revenue and net income, earnings announcement
+  dates, market/sector ETF daily history, and analyst target price.
 
 Historical prices are used for technical indicators only after dropping an
 in-progress daily candle. Yahoo's short-interest fields are point-in-time
 snapshots; they are not a substitute for a complete historical short-interest
-series. External providers such as FMP may be added later, but require a
-separately configured API key and validation before use.
+series. Market and sector correlations are Pearson correlations of aligned,
+completed adjusted daily close-to-close returns; the configured minimum number of
+overlapping sessions must be available. Revenue and net-income growth compare
+the latest reported quarter with the closest quarter from a year earlier.
+Earnings reactions compare the previous completed close with the first
+completed close after the announcement; this is descriptive historical data,
+not a forecast. These analysis fields use separate caches and show as
+unavailable when Yahoo Finance does not return enough data.
+
+The allocation ceiling follows the source rule: up to 30% total exposure to a
+single sector/ETF, with SPY, QQQ, and DIA index ETFs allowed up to 100%. The
+app does not have a portfolio holdings ledger, so this is a ceiling and does
+not calculate remaining capacity after existing positions. It is not a
+per-stock allocation recommendation. External providers such as FMP may be
+added later, but require a separately configured API key and validation.
+
+## Peers and market movers
+
+Wikipedia's S&P 500 constituent table is synchronized into the `stocks` table
+on startup when the list is missing or from a prior month, then checked daily
+while the server remains running. Removed constituents remain in the database
+but are no longer marked as active S&P 500 members. The mover scan downloads
+daily Yahoo Finance history in batches for all active constituents. A stock is
+shown only when its latest completed daily move meets the configured minimum
+and its volume exceeds the average of the prior configured 63 sessions.
+Missing price history is excluded and counted in the scan response. Finviz
+remains the peer-discovery source. The universe, scan thresholds, history
+window, batch size, and cache lifetimes are set in `backend/config/rules.yaml`.

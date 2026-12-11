@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from datetime import date
 from typing import Any
 
 import pandas as pd
@@ -12,10 +13,160 @@ def _round(value: float | None, digits: int = 2) -> float | None:
     return round(value, digits)
 
 
+def _finite_number(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _performance(closes: list[float], sessions: int) -> float | None:
     if len(closes) <= sessions or closes[-sessions - 1] == 0:
         return None
     return _round((closes[-1] / closes[-sessions - 1] - 1) * 100)
+
+
+def _daily_returns(history: list[dict[str, Any]]) -> dict[str, float]:
+    closes: dict[str, float] = {}
+    for row in history:
+        raw_close = row.get("adj_close")
+        close = _finite_number(raw_close if raw_close is not None else row.get("close"))
+        if close is None or close <= 0:
+            continue
+        try:
+            session_date = pd.Timestamp(row["date"]).date().isoformat()
+            closes[session_date] = close
+        except (KeyError, TypeError, ValueError):
+            continue
+    ordered = sorted(closes.items())
+    returns: dict[str, float] = {}
+    for index in range(1, len(ordered)):
+        previous_date, previous_close = ordered[index - 1]
+        current_date, current_close = ordered[index]
+        if (
+            previous_close > 0
+            and (pd.Timestamp(current_date) - pd.Timestamp(previous_date)).days <= 4
+        ):
+            returns[current_date] = current_close / previous_close - 1
+    return returns
+
+
+def _correlation(
+    stock_history: list[dict[str, Any]],
+    benchmark_history: list[dict[str, Any]],
+    minimum_sessions: int,
+) -> tuple[float | None, int]:
+    stock_returns = _daily_returns(stock_history)
+    benchmark_returns = _daily_returns(benchmark_history)
+    dates = sorted(stock_returns.keys() & benchmark_returns.keys())
+    if len(dates) < minimum_sessions:
+        return None, len(dates)
+    correlation = pd.Series(
+        [stock_returns[date] for date in dates], dtype="float64"
+    ).corr(pd.Series([benchmark_returns[date] for date in dates], dtype="float64"))
+    if pd.isna(correlation):
+        return None, len(dates)
+    return _round(float(correlation), 3), len(dates)
+
+
+def _year_over_year_growth(
+    financials: list[dict[str, Any]], field: str
+) -> tuple[float | None, str | None, str | None]:
+    available = [
+        item
+        for item in financials
+        if item.get("period") and item.get(field) is not None
+    ]
+    if not available:
+        return None, None, None
+    latest = max(available, key=lambda item: item["period"])
+    latest_date = pd.Timestamp(latest["period"])
+    target_date = latest_date - pd.DateOffset(years=1)
+    prior_candidates = [
+        item
+        for item in available
+        if item is not latest
+        and abs((pd.Timestamp(item["period"]) - target_date).days) <= 45
+    ]
+    if not prior_candidates:
+        return None, latest["period"], None
+    prior = min(
+        prior_candidates,
+        key=lambda item: abs((pd.Timestamp(item["period"]) - target_date).days),
+    )
+    prior_value = float(prior[field])
+    latest_value = float(latest[field])
+    if prior_value <= 0:
+        return None, latest["period"], prior["period"]
+    return (
+        _round((latest_value / prior_value - 1) * 100),
+        latest["period"],
+        prior["period"],
+    )
+
+
+def _earnings_reactions(
+    history: list[dict[str, Any]],
+    announcements: list[dict[str, Any]],
+    limit: int,
+) -> list[dict[str, Any]]:
+    candles: list[tuple[date, float]] = []
+    for row in history:
+        close = _finite_number(row.get("close"))
+        if not row.get("date") or close is None or close <= 0:
+            continue
+        try:
+            candles.append((pd.Timestamp(row["date"]).date(), close))
+        except (TypeError, ValueError):
+            continue
+    candles.sort(key=lambda item: item[0])
+    reactions: list[dict[str, Any]] = []
+    for announcement in sorted(
+        announcements, key=lambda item: str(item.get("date") or ""), reverse=True
+    ):
+        try:
+            timestamp = pd.Timestamp(announcement["date"])
+            announcement_date = timestamp.date()
+        except (KeyError, TypeError, ValueError):
+            continue
+        after_close = timestamp.hour >= 16
+        target_index = next(
+            (
+                index
+                for index, (session_date, _close) in enumerate(candles)
+                if session_date > announcement_date
+            ),
+            None,
+        ) if after_close else next(
+            (
+                index
+                for index, (session_date, _close) in enumerate(candles)
+                if session_date >= announcement_date
+            ),
+            None,
+        )
+        if target_index is None or target_index == 0:
+            continue
+        previous_close = candles[target_index - 1][1]
+        reaction_close = candles[target_index][1]
+        if previous_close <= 0:
+            continue
+        change_percent = _round((reaction_close / previous_close - 1) * 100)
+        if change_percent is None:
+            continue
+        reactions.append(
+            {
+                "date": announcement_date.isoformat(),
+                "change_percent": change_percent,
+                "reported_eps": announcement.get("reported_eps"),
+            }
+        )
+        if len(reactions) >= limit:
+            break
+    return reactions
 
 
 def _market_cap_class(value: float | None, criteria: dict[str, Any]) -> str | None:
@@ -73,9 +224,19 @@ def analyze_stock(stock: dict[str, Any], config: dict[str, Any]) -> dict[str, An
     ]
     average_volume = _round(sum(volumes) / len(volumes), 0) if volumes else None
     latest_volume = latest.get("volume")
+    prior_volumes = [
+        float(row["volume"])
+        for row in history[-(volume_period + 1):-1]
+        if row.get("volume") is not None and row["volume"] >= 0
+    ]
+    prior_average_volume = (
+        sum(prior_volumes) / volume_period
+        if len(prior_volumes) == volume_period
+        else None
+    )
     relative_volume = (
-        _round(latest_volume / average_volume, 2)
-        if latest_volume is not None and average_volume
+        _round(latest_volume / prior_average_volume, 2)
+        if latest_volume is not None and prior_average_volume
         else None
     )
 
@@ -137,6 +298,68 @@ def analyze_stock(stock: dict[str, Any], config: dict[str, Any]) -> dict[str, An
     pivot_levels = _pivot_levels(latest)
     annual_high = stock.get("52_week_high") or (max(highs) if highs else None)
     annual_low = stock.get("52_week_low") or (min(lows) if lows else None)
+    analysis_settings = config.get("analysis", {})
+    benchmark_settings = config.get("market_benchmarks", {})
+    industry_benchmarks = benchmark_settings.get("industries", {})
+    sector_benchmarks = benchmark_settings.get("sectors", {})
+    sector_benchmark = (
+        industry_benchmarks.get(stock.get("industry"))
+        or sector_benchmarks.get(stock.get("sector"))
+    )
+    minimum_correlation_sessions = int(
+        analysis_settings.get("correlation_minimum_sessions", 60)
+    )
+    benchmark_histories = stock.get("benchmark_histories") or {}
+    market_benchmark = benchmark_settings.get("market", "SPY")
+    market_history = benchmark_histories.get(market_benchmark, [])
+    market_correlation, market_overlap = (
+        _correlation(history, market_history, minimum_correlation_sessions)
+        if market_history
+        else (None, 0)
+    )
+    sector_history = benchmark_histories.get(sector_benchmark, []) if sector_benchmark else []
+    sector_correlation, sector_overlap = (
+        _correlation(history, sector_history, minimum_correlation_sessions)
+        if sector_history
+        else (None, 0)
+    )
+    quarterly_financials = stock.get("quarterly_financials") or []
+    revenue_growth, revenue_period, revenue_comparison_period = _year_over_year_growth(
+        quarterly_financials, "revenue"
+    )
+    earnings_growth, earnings_period, earnings_comparison_period = _year_over_year_growth(
+        quarterly_financials, "net_income"
+    )
+    earnings_reactions = _earnings_reactions(
+        history,
+        stock.get("earnings_dates") or [],
+        int(analysis_settings.get("earnings_reaction_count", 4)),
+    )
+    average_earnings_reaction = (
+        _round(
+            sum(float(item["change_percent"]) for item in earnings_reactions)
+            / len(earnings_reactions)
+        )
+        if earnings_reactions
+        else None
+    )
+    allocation_settings = config.get("portfolio_risk", {})
+    index_etfs = {
+        str(symbol).upper()
+        for symbol in allocation_settings.get("index_etfs", [])
+    }
+    is_index_etf = str(stock.get("symbol", "")).upper() in index_etfs
+    maximum_allocation = allocation_settings.get(
+        "maximum_index_etf_allocation_percent" if is_index_etf
+        else "maximum_sector_allocation_percent"
+    )
+    allocation_note = (
+        "Broad index ETFs listed in the rules are exempt from the sector cap."
+        if is_index_etf
+        else (
+            "Maximum total exposure to this sector/ETF. Existing holdings in the same sector use part of this cap; current portfolio exposure is not available."
+        )
+    )
 
     enriched = {
         **stock,
@@ -166,6 +389,22 @@ def analyze_stock(stock: dict[str, Any], config: dict[str, Any]) -> dict[str, An
             "half_year": _performance(closes, 126),
             "year": _performance(closes, 252),
         },
+        "market_correlation": market_correlation,
+        "market_correlation_sessions": market_overlap,
+        "market_benchmark": market_benchmark,
+        "sector_correlation": sector_correlation,
+        "sector_correlation_sessions": sector_overlap,
+        "sector_benchmark": sector_benchmark,
+        "revenue_growth_yoy": revenue_growth,
+        "revenue_growth_period": revenue_period,
+        "revenue_comparison_period": revenue_comparison_period,
+        "earnings_growth_yoy": earnings_growth,
+        "earnings_growth_period": earnings_period,
+        "earnings_comparison_period": earnings_comparison_period,
+        "earnings_reactions": earnings_reactions,
+        "average_earnings_reaction": average_earnings_reaction,
+        "maximum_portfolio_allocation_percent": maximum_allocation,
+        "maximum_portfolio_allocation_note": allocation_note,
         "sma50": sma50,
         "sma200": sma200,
         "trend": trend,
@@ -175,7 +414,7 @@ def analyze_stock(stock: dict[str, Any], config: dict[str, Any]) -> dict[str, An
         "pivot_levels": pivot_levels,
         "indicator_settings": indicator_settings,
         "market_cap_class": _market_cap_class(stock.get("market_cap"), criteria),
-        "history": history[-indicator_settings["chart_history_period"] :],
+        "history": history,
     }
     for field in (
         "exchange",
@@ -191,9 +430,16 @@ def analyze_stock(stock: dict[str, Any], config: dict[str, Any]) -> dict[str, An
         "sector",
         "industry",
         "news",
+        "market_correlation",
+        "sector_correlation",
+        "revenue_growth_yoy",
+        "earnings_growth_yoy",
+        "average_earnings_reaction",
     ):
         enriched.setdefault(field, None if field != "news" else [])
-    enriched["analysis_sections"] = _analysis_sections(enriched, criteria)
+    enriched["analysis_sections"] = _analysis_sections(
+        enriched, criteria, analysis_settings
+    )
     return enriched
 
 
@@ -203,12 +449,12 @@ def _metric(
     return {"label": label, "value": value, "note": note, "source": source}
 
 
-def _analysis_sections(stock: dict[str, Any], criteria: dict[str, Any]) -> list[dict[str, Any]]:
+def _analysis_sections(
+    stock: dict[str, Any],
+    criteria: dict[str, Any],
+    analysis_settings: dict[str, Any],
+) -> list[dict[str, Any]]:
     performances = stock["performance"]
-    high_short = (
-        stock["short_percent_float"] is not None
-        and stock["short_percent_float"] > criteria["short_percent_float_watch"]
-    )
     low_float = (
         stock["float_shares"] is not None
         and stock["float_shares"] < criteria["float_shares_watch"]
@@ -218,11 +464,47 @@ def _analysis_sections(stock: dict[str, Any], criteria: dict[str, Any]) -> list[
         and stock["average_volume_3m"] < criteria["average_volume_3m_min"]
     )
     price_note = (
-        "Below the course threshold; requires special consideration."
+        "Below the screening threshold; requires special consideration."
         if stock["price"] is not None
         and stock["price"] < criteria["price_below_usd"]
         else None
     )
+    correlation_minimum = int(
+        analysis_settings.get("correlation_minimum_sessions", 60)
+    )
+    market_correlation_note = (
+        f"Pearson correlation of daily returns over {stock['market_correlation_sessions']} overlapping sessions."
+        if stock["market_correlation"] is not None
+        else f"Unavailable; at least {correlation_minimum} overlapping completed sessions are required."
+    )
+    sector_correlation_note = (
+        f"Pearson correlation of daily returns over {stock['sector_correlation_sessions']} overlapping sessions."
+        if stock["sector_correlation"] is not None
+        else (
+            f"Unavailable; at least {correlation_minimum} overlapping completed sessions are required."
+            if stock.get("sector_benchmark")
+            else "No industry or sector ETF is configured for this classification."
+        )
+    )
+    revenue_note = (
+        f"Latest quarter {stock['revenue_growth_period']} vs. {stock['revenue_comparison_period']}."
+        if stock.get("revenue_growth_period") and stock.get("revenue_comparison_period")
+        else "Yahoo Finance does not have matching quarterly revenue data from a year earlier."
+    )
+    earnings_note = (
+        f"Latest quarter {stock['earnings_growth_period']} vs. {stock['earnings_comparison_period']}."
+        if stock.get("earnings_growth_period") and stock.get("earnings_comparison_period")
+        else "Yahoo Finance does not have matching positive prior-year net income data."
+    )
+    earnings_reaction_metrics = [
+        _metric(
+            f"Earnings reaction {item['date']} (%)",
+            item["change_percent"],
+            "Close-to-close change from the prior session to the first session after the announcement.",
+            "Yahoo Finance earnings dates and completed daily prices",
+        )
+        for item in stock.get("earnings_reactions", [])
+    ]
     return [
         {
             "id": "identity",
@@ -237,18 +519,18 @@ def _analysis_sections(stock: dict[str, Any], criteria: dict[str, Any]) -> list[
                 _metric(
                     "Float",
                     stock.get("float_shares"),
-                    "Below 50 million, per the course threshold." if low_float else None,
+                    "Below the configured threshold of 50 million shares." if low_float else None,
                 ),
                 _metric("Latest daily volume", stock["volume"]),
                 _metric(
                     "3-month average volume",
                     stock["average_volume_3m"],
-                    "Below 250,000, per the course threshold." if low_volume else None,
+                    "Below the configured threshold of 250,000 shares." if low_volume else None,
                 ),
                 _metric("Relative volume", stock["relative_volume"], "Latest volume / 3-month average"),
                 _metric("52-week range (high / low)", stock["year_range_ratio"]),
                 _metric(
-                    f"ATR {stock['indicator_settings']['atr_period']} (course definition)",
+                    f"ATR {stock['indicator_settings']['atr_period']} (volatility measure)",
                     stock["atr14"],
                     f"(Highest high − lowest low over {stock['indicator_settings']['atr_period']} sessions) ÷ {stock['indicator_settings']['atr_period']}",
                 ),
@@ -256,6 +538,14 @@ def _analysis_sections(stock: dict[str, Any], criteria: dict[str, Any]) -> list[
                 _metric("Sector", stock.get("sector")),
                 _metric("Industry", stock.get("industry")),
                 _metric("Chart direction", stock["trend"], "Trend compares price with SMA50 and SMA50 with SMA200."),
+                *[
+                    _metric(
+                        item["title"],
+                        item.get("publisher") or "News source",
+                        source=item.get("url"),
+                    )
+                    for item in stock.get("news", [])
+                ],
             ],
         },
         {
@@ -279,36 +569,41 @@ def _analysis_sections(stock: dict[str, Any], criteria: dict[str, Any]) -> list[
                 _metric("52-week low", stock["year_low"]),
                 _metric("Distance from 52-week high (%)", stock["distance_from_year_high_percent"]),
                 _metric("Distance from 52-week low (%)", stock["distance_from_year_low_percent"]),
-                _metric("Market correlation (SPY)", None, "Not calculated yet."),
-                _metric("Sector ETF correlation", None, "Not calculated yet."),
-                _metric("Peer comparison", None, "Select peers manually to compare."),
-                _metric("Revenue / earnings trend", None, "Unavailable from the current data provider."),
-                _metric("Historical earnings reaction", None, "Historical verification is required."),
-            ],
-        },
-        {
-            "id": "company",
-            "title": "Company, valuation, and events",
-            "items": [
-                _metric("Business overview / SWOT", None, "Complete after researching the company; no details are inferred."),
-                _metric("Forward valuation (Forward P/E)", stock.get("forward_pe")),
-                _metric("Trailing valuation (Trailing P/E)", stock.get("trailing_pe")),
-                _metric("Average analyst price target", stock.get("target_mean_price")),
-                _metric("Notable investor activity", None, "Unavailable."),
-                _metric("Potential acquisition", None, "Unavailable; absence of data does not rule out an event."),
-                _metric("Management changes", None, "Unavailable."),
-                *[
-                    _metric(item["title"], item.get("publisher") or "News source", source=item.get("url"))
-                    for item in stock.get("news", [])
-                ],
-                _metric("News", None, "No news items are available." if not stock.get("news") else None),
                 _metric(
-                    "Short interest (% of float)",
-                    stock.get("short_percent_float"),
-                    "Above 10%, per the course threshold." if high_short else None,
-                    "Point-in-time snapshot from Yahoo Finance",
+                    f"Market correlation ({stock.get('market_benchmark') or 'SPY'})",
+                    stock["market_correlation"],
+                    market_correlation_note,
+                    "Pearson correlation of daily returns",
                 ),
-                _metric("Economic announcements / events", None, "Check an external events calendar."),
+                _metric(
+                    f"Sector ETF correlation ({stock.get('sector_benchmark') or 'N/A'})",
+                    stock["sector_correlation"],
+                    sector_correlation_note,
+                    "Pearson correlation of daily returns",
+                ),
+                _metric(
+                    "Revenue growth YoY (%)",
+                    stock["revenue_growth_yoy"],
+                    revenue_note,
+                    "Yahoo Finance quarterly income statement",
+                ),
+                _metric(
+                    "Net income growth YoY (%)",
+                    stock["earnings_growth_yoy"],
+                    earnings_note,
+                    "Yahoo Finance quarterly income statement",
+                ),
+                _metric(
+                    "Average earnings reaction (%)",
+                    stock["average_earnings_reaction"],
+                    (
+                        f"Average of {len(stock['earnings_reactions'])} available announcement reactions."
+                        if stock.get("earnings_reactions")
+                        else "Historical announcement dates or completed daily prices are unavailable."
+                    ),
+                    "Yahoo Finance earnings dates and completed daily prices",
+                ),
+                *earnings_reaction_metrics,
             ],
         },
         {
@@ -327,12 +622,7 @@ def _analysis_sections(stock: dict[str, Any], criteria: dict[str, Any]) -> list[
                 _metric(
                     "Exponential moving averages (EMA)",
                     None,
-                    "Not used for swing trading; the course prefers simple moving averages.",
-                ),
-                _metric(
-                    "VWAP",
-                    None,
-                    "The course defines VWAP from transaction-level volume, which is not available in daily/weekly candles.",
+                    "Simple moving averages are used instead for swing analysis.",
                 ),
                 _metric("Prior-session pivot (P)", stock["pivot_levels"]["pivot"]),
                 _metric("Prior-session resistance (R1 / R2)", None if stock["pivot_levels"]["r1"] is None or stock["pivot_levels"]["r2"] is None else f'{stock["pivot_levels"]["r1"]} / {stock["pivot_levels"]["r2"]}', "Calculated from the latest completed daily candle."),
@@ -348,24 +638,13 @@ def _analysis_sections(stock: dict[str, Any], criteria: dict[str, Any]) -> list[
         },
         {
             "id": "allocation",
-            "title": "Allocation and trade planning (manual)",
+            "title": "Risk management",
             "items": [
-                _metric("Size-based score", None, "No arbitrary score; market-cap category is listed above."),
-                _metric("Classification score", None, "Enter after your own assessment."),
-                _metric("Portfolio allocation (%)", None, "Manual planning field only."),
-                _metric("Portfolio adjustments", None, "Manual planning field only."),
-                _metric("EPS trend / inflection point", None, "Unavailable."),
-                _metric("All-time high / low", None, "Complete history is not guaranteed."),
-                _metric("Multiple timeframes", None, "Daily and weekly charts use completed candles only."),
-            ],
-        },
-        {
-            "id": "strategy",
-            "title": "Trading strategy (manual)",
-            "items": [
-                _metric("Investment horizon", None, "For personal planning; not a recommendation."),
-                _metric("Targets: price / return", None, "For personal planning; not a recommendation."),
-                _metric("Entry strategy", None, "For personal planning; not a recommendation."),
+                _metric(
+                    "Max Portfolio Allocation (%)",
+                    stock["maximum_portfolio_allocation_percent"],
+                    stock["maximum_portfolio_allocation_note"],
+                ),
             ],
         },
     ]
