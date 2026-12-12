@@ -81,3 +81,119 @@ export interface StockReport {
   analysis_sections: AnalysisSection[]
   match_reasons?: string[]
 }
+
+export interface ProspectGrowth {
+  long: number | null
+  g5: number | null
+  g3: number | null
+  g1: number | null
+  pass?: boolean | null
+}
+
+export interface ProspectReport {
+  ticker: {
+    symbol: string
+    name: string
+    exchange: string
+    identifier: string
+  }
+  source: string
+  as_of: string
+  price: number | null
+  currency: string | null
+  price_currency: string | null
+  points: number
+  big_five_threshold: number
+  basis: '10Y' | '5Y' | 'insufficient'
+  window_periods: number | null
+  flags: string[]
+  warnings: string[]
+  inputs: {
+    eps_ttm: number | null
+    g_hist: number | null
+    g_analyst: number | null
+    g_analyst_source: string | null
+    g_analyst_date: string | null
+    g: number | null
+    historical_pe: number | null
+    default_pe: number | null
+    pe: number | null
+    minimum_return: number
+    future_eps: number | null
+    future_price: number | null
+  }
+  sticker: number | null
+  mos_price: number | null
+  status: string
+  reason: string | null
+  rule1_pass: boolean
+  big_five: {
+    roic: {
+      avg_long: number | null
+      avg_5: number | null
+      avg_1: number | null
+      pass: boolean | null
+    }
+    equity: ProspectGrowth
+    eps: ProspectGrowth
+    sales: ProspectGrowth
+    fcf: ProspectGrowth
+  }
+  debt: {
+    long_term_debt: number
+    free_cash_flow: number | null
+    years_to_repay: number | null
+    maximum_years: number
+    pass: boolean
+    flags: string[]
+  }
+  history: {
+    year: number
+    bvps: number | null
+    equity: number | null
+    eps: number | null
+    revenue: number | null
+    fcf: number | null
+    roic: number | null
+    average_pe: number | null
+    long_term_debt: number | null
+    shares: number | null
+    gross_profit: number | null
+    operating_profit: number | null
+    net_income: number | null
+    currency: string | null
+    growth: {
+      bvps: number | null
+      eps: number | null
+      revenue: number | null
+      fcf: number | null
+    }
+    debt_years_to_repay: number | null
+  }[]
+  margins: {
+    annual: {
+      year: number
+      revenue: number | null
+      gross_profit: number | null
+      operating_profit: number | null
+      net_income: number | null
+      gross_margin: number | null
+      operating_margin: number | null
+      profit_margin: number | null
+    }[]
+    growth: Record<string, ProspectGrowth>
+  }
+  statements: Record<
+    'income' | 'balance' | 'cash_flow',
+    {
+      periods: number[]
+      rows: {
+        label: string
+        type: 'heading' | 'number' | 'per_share'
+        values: Record<string, number | null>
+      }[]
+      currency: string | null
+      units_note: string
+    }
+  >
+}

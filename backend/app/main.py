@@ -5,7 +5,7 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -25,7 +25,9 @@ from .gemini_analysis import (
     gemini_configuration,
     generate_stock_analysis,
 )
+from .prospect import build_prospect
 from .provider import DataProviderError, YFinanceProvider
+from .roic import ROICProvider, ROICProviderError, ROICTickerNotFound
 from .rules import analyze_stock, complete_weekly_candles, matches_screener
 from .universe import sync_sp500_if_due
 
@@ -54,6 +56,10 @@ provider = YFinanceProvider(
 finviz_provider = FinvizProvider(
     cache,
     peer_ttl_seconds=int(CONFIG["cache"]["peer_seconds"]),
+)
+roic_provider = ROICProvider(
+    cache,
+    cache_ttl_seconds=int(CONFIG["cache"]["prospect_seconds"]),
 )
 market_scan_lock = Lock()
 
@@ -92,6 +98,7 @@ async def lifespan(_app: FastAPI):
             await sync_task
         except asyncio.CancelledError:
             pass
+        roic_provider.close()
 
 
 app = FastAPI(
@@ -216,6 +223,21 @@ def ai_status() -> dict[str, Any]:
 @app.get("/api/symbols")
 def symbols(q: str = Query(min_length=1, max_length=12)) -> dict[str, Any]:
     return provider.search_symbols(q)
+
+
+@app.get("/api/prospect/{symbol}")
+def prospect(
+    symbol: str,
+    g_analyst: float | None = Query(default=None, ge=-1.0),
+    g_analyst_date: date | None = None,
+) -> dict[str, Any]:
+    try:
+        raw = roic_provider.get_prospect_data(symbol)
+    except ROICTickerNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ROICProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return build_prospect(raw, CONFIG["prospect"], g_analyst, g_analyst_date)
 
 
 @app.get("/api/stocks/{symbol}")
