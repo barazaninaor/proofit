@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Any
 
@@ -51,9 +51,21 @@ class MarketDataSource:
         self.settings = settings
         self.volume_minimum = volume_minimum
 
+    def _wait_out_limit(self, read: Callable[[], Any]) -> Any:
+        """A shared server is often limited, so a scan waits and asks again before it gives up."""
+        for _attempt in range(self.settings["rate_limit_retries"]):
+            try:
+                return read()
+            except YFRateLimitError:
+                LOGGER.warning("Yahoo Finance asked the scan to wait.")
+                time.sleep(self.settings["rate_limit_pause_seconds"])
+        return read()
+
     def last_session(self) -> str:
         """Date of the last completed session, taken from SPY."""
-        history = yf.Ticker("SPY").history(period="10d", interval="1d", auto_adjust=False, actions=False)
+        history = self._wait_out_limit(
+            lambda: yf.Ticker("SPY").history(period="10d", interval="1d", auto_adjust=False, actions=False)
+        )
         closed = _closed_daily_history(history)
         if closed.empty:
             raise DataProviderError("The last market session could not be read.")
@@ -76,13 +88,14 @@ class MarketDataSource:
             if not found or len(quotes) >= int(page.get("total") or 0):
                 return quotes
 
-    @staticmethod
-    def _page(query: EquityQuery, offset: int) -> dict[str, Any]:
+    def _page(self, query: EquityQuery, offset: int) -> dict[str, Any]:
         for attempt in range(3):
             try:
-                return yf.screen(
+                return self._wait_out_limit(lambda: yf.screen(
                     query, size=PAGE_SIZE, offset=offset, sortField="intradaymarketcap", sortAsc=False
-                )
+                ))
+            except YFRateLimitError as error:
+                raise DataProviderError("Yahoo Finance is limiting this server. The next check tries again.") from error
             except Exception as error:
                 LOGGER.warning("Market query failed (attempt %s): %s", attempt + 1, error)
                 time.sleep(2 * (attempt + 1))
@@ -121,7 +134,7 @@ class MarketDataSource:
     def symbols_where(self, field: str, minimum: float) -> set[str]:
         try:
             return {str(q["symbol"]).upper() for q in self._query(EquityQuery("gte", [field, minimum])) if q.get("symbol")}
-        except (DataProviderError, ValueError) as error:
+        except ValueError as error:
             LOGGER.warning("Market filter %s is unavailable: %s", field, error)
             return set()
 

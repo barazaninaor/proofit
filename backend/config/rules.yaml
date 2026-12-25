@@ -181,6 +181,7 @@ screens:
   history_batch_size: 50
   pause_seconds: 1                  # between batches, so Yahoo does not block the server
   rate_limit_pause_seconds: 45
+  rate_limit_retries: 4             # waits before a scan gives up
   minimum_candles_share: 0.8        # fewer candles than this and the scan counts as failed
   maximum_candidates: 1300
   keep_sessions: 90

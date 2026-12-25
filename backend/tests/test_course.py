@@ -4,8 +4,10 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import pytest
 import yaml
+from yfinance.exceptions import YFRateLimitError
 
 from backend.app import technicals as ta
 from backend.app.cache import SQLiteCache
@@ -13,7 +15,7 @@ from backend.app.course_card import build_course_card
 from backend.app.finviz import parse_finviz_snapshot
 from backend.app.identity import classify, identity, position_limit
 from backend.app.market_data import MarketDataSource
-from backend.app.provider import YFinanceProvider, _profile_fields
+from backend.app.provider import DataProviderError, YFinanceProvider, _profile_fields
 from backend.app.rules import analyze_stock, complete_weekly_candles
 from backend.app.scanner import DailyScanner, candidate_priority, ideas_response
 from backend.app.setups import SCREENS, detect_setups
@@ -252,6 +254,43 @@ def test_missing_candles_are_requested_again(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(source, "_history_batch", lambda _batch: answers.pop(0))
     monkeypatch.setattr("backend.app.market_data.time.sleep", lambda _seconds: None)
     assert [item[0] for item in source.histories(["AAA", "BBB"])] == ["AAA", "BBB"]
+
+
+def test_scan_waits_when_yahoo_limits_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = MarketDataSource(None, CONFIG["screens"], 250_000)  # type: ignore[arg-type]
+    waits: list[float] = []
+    monkeypatch.setattr("backend.app.market_data.time.sleep", waits.append)
+    answers: list[Any] = [YFRateLimitError(), YFRateLimitError(), {"quotes": []}]
+
+    def screen(*_args: Any, **_kwargs: Any) -> Any:
+        answer = answers.pop(0) if answers else YFRateLimitError()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("backend.app.market_data.yf.screen", screen)
+    assert source._page(None, 0) == {"quotes": []}  # type: ignore[arg-type]
+    assert len(waits) == 2
+    with pytest.raises(DataProviderError, match="limiting"):
+        source.symbols_where("quarterlyrevenuegrowth.quarterly", 20)
+
+
+def test_stock_page_survives_an_empty_yahoo_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class BlockedTicker:
+        news: list[Any] = []
+
+        def get_info(self) -> None:
+            return None
+
+        def history(self, **_kwargs: Any) -> pd.DataFrame:
+            days = pd.date_range("2026-01-05", periods=5, freq="B", tz="America/New_York")
+            return pd.DataFrame({name: [10.0] * 5 for name in ("Open", "High", "Low", "Close", "Volume")}, index=days)
+
+    monkeypatch.setattr("backend.app.provider.yf.Ticker", lambda _symbol: BlockedTicker())
+    monkeypatch.setattr(YFinanceProvider, "_search_news", staticmethod(lambda _symbol: []))
+    result = YFinanceProvider(SQLiteCache(tmp_path / "x.sqlite3"), 900, 900, 300).get_stock("KO")
+    assert len(result["history"]) == 5 and result["market_cap"] is None
+    assert any("profile" in warning for warning in result["warnings"])
 
 
 def test_old_lists_are_removed(tmp_path: Path) -> None:

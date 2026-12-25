@@ -192,10 +192,12 @@ class YFinanceProvider:
         ticker = yf.Ticker(symbol)
         warnings: list[str] = []
         try:
-            info = _patiently(ticker.get_info)
+            # Yahoo can answer a blocked server with an empty profile instead of an error.
+            info = _patiently(ticker.get_info) or {}
         except Exception as error:
             LOGGER.warning("Yahoo Finance profile lookup failed for %s: %s", symbol, error)
             info = {}
+        if not info:
             warnings.append("Company profile data could not be retrieved from Yahoo Finance.")
 
         try:
