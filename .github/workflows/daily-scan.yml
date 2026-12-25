@@ -1,9 +1,8 @@
 name: Daily market scan
 
-# Wakes the server after the US close, so the lists are ready even when nobody opened the site.
+# Manual only: Yahoo Finance blocks the market query on the hosted server, so the daily
+# scan runs on a home computer (backend/scripts/daily_scan.py).
 on:
-  schedule:
-    - cron: "45 21 * * 1-5"
   workflow_dispatch:
 
 permissions: {}

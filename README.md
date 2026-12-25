@@ -22,8 +22,12 @@ relevant, and applies the rules of `backend/app/setups.py`. It takes about four
 minutes locally. Nothing is scanned while the market is open. Results are kept
 for 90 sessions in the `daily_screens` table.
 
-The `Daily market scan` GitHub workflow wakes the Render server after the
-close, so the lists are ready even when nobody opened the site.
+Yahoo Finance blocks the market query on Render, so the lists of the live site
+come from a home computer. `backend/scripts/daily_scan.py` scans there and saves
+to the database in `DATABASE_URL` from `.env`. The Windows task
+`Proofit Daily Scan` starts it every day at 23:45 and 09:00 Israel time, and it
+exits at once when the lists are already saved. The log is
+`backend/data/daily-scan.log`. The `Daily market scan` GitHub workflow is manual.
 
 Thresholds are in `backend/config/rules.yaml`. Values marked `PROPOSED` do not
 come from the course and should be reviewed.

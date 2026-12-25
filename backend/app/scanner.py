@@ -106,6 +106,8 @@ class DailyScanner:
             return "recent"
         latest = self.cache.get_screen_sessions(1)
         if latest and latest[0] == self.source.last_session():
+            # Another computer may have saved the session after a failed try here.
+            self._state["error"] = None
             return "current"
         return "started" if self.start() else "running"
 
