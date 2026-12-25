@@ -52,7 +52,7 @@ def is_leveraged_fund(stock: dict[str, Any]) -> bool:
     if stock.get("quote_type") != "ETF":
         return False
     category = str(stock.get("fund_category") or "")
-    return category.startswith("Trading--") or bool(LEVERAGED_NAME.search(str(stock.get("name") or "")))
+    return category.startswith("Trading--") or "Leveraged" in category or bool(LEVERAGED_NAME.search(str(stock.get("name") or "")))
 
 
 def classify(facts: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:

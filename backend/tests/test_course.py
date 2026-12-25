@@ -401,6 +401,7 @@ def test_fast_fall_to_old_support() -> None:
 @pytest.mark.parametrize("name, category, quote_type, expected", [
     ("Direxion Daily Semiconductor Bu", "Trading--Leveraged Equity", "ETF", True),
     ("ProShares UltraPro QQQ", None, "ETF", True),
+    ("SOXL", "Equity - Leveraged / Inverse", "ETF", True),
     ("iShares 0-3 Month Treasury Bond ETF", "Ultrashort Bond", "ETF", False),
     ("Ultrapro Tools 2X Inc", None, "EQUITY", False),
 ])
@@ -421,3 +422,8 @@ def test_leveraged_fund_counts_as_speculative() -> None:
     result = card({"history": candles(rising()), "quote_type": "ETF", "fund_category": "Trading--Leveraged Equity"})
     assert result["trade_rules"]["leveraged"] and result["trade_rules"]["speculative"]
     assert result["against"][0].startswith("Leveraged fund")
+
+
+def test_finviz_category_marks_a_leveraged_fund() -> None:
+    facts = company_facts({"Asset Type": "Equities (Stocks)", "Category": "Equity - Leveraged / Inverse"}, LAST)
+    assert is_leveraged_fund({"name": "SOXL", **facts})

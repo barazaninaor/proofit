@@ -176,6 +176,7 @@ def company_facts(snapshot: dict[str, str], today: date) -> dict[str, Any]:
     sector = snapshot.get("Sector")
     facts = {
         "quote_type": "ETF" if snapshot.get("Asset Type") else "EQUITY" if snapshot.get("Market Cap") else None,
+        "fund_category": snapshot.get("Category") if snapshot.get("Asset Type") else None,
         "exchange": snapshot.get("Exchange"),
         "sector": "Financial Services" if sector == "Financial" else sector,
         "industry": snapshot.get("Industry"),
