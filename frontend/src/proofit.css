@@ -40,16 +40,6 @@ td.wrap { white-space: normal; min-width: 180px; }
 .price-chart { height: 460px; border: 1px solid #30363d; border-radius: 8px; overflow: hidden; } .drawing-fibonacci { cursor: crosshair; }
 .editor-result .checks { width: 100%; } .editor-result .checks li { font-size: 14px; grid-template-columns: 24px 1fr; }
 
-.prospect .stats > div { background: rgba(255, 255, 255, .025); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; display: grid; gap: 3px; }
-.prospect .stats span { font-size: 13px; color: var(--muted); } .prospect .stats strong { font-size: 19px; overflow-wrap: anywhere; }
-.prospect-company-heading, .panel-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 18px; margin-bottom: 12px; }
-.prospect-status, .prospect-result-pass, .prospect-result-fail, .prospect-flags span { border: 1px solid var(--line); border-radius: 999px; padding: 4px 14px; font-size: 14px; }
-.prospect-result-pass { color: var(--up); } .prospect-result-fail { color: #fbb315; }
-.prospect-flags { display: flex; flex-wrap: wrap; gap: 8px; }
-.prospect-growth-form label { display: block; font-size: 14px; margin-bottom: 6px; } .prospect-growth-input-row { display: flex; gap: 10px; max-width: 480px; margin-bottom: 8px; }
-.prospect-growth-input-row input { flex: 1; min-width: 0; background: #0b0c10; border: 1px solid rgba(255, 255, 255, .2); border-radius: 999px; padding: 10px 18px; }
-.prospect-table-heading th { background: #161b22 !important; text-align: left; } .disclaimer { margin-top: 20px; }
-
 @media (max-width: 768px) {
   .grid.screens { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .screens .card { padding: 16px; } .screens .card p { display: none; } .screens .card h3 { font-size: 15px; margin-right: 30px; } .screen-count { top: 14px; right: 14px; font-size: 19px; }
   .price-chart { height: 340px; }

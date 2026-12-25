@@ -64,7 +64,6 @@ function View({ report, card, watchlist, toggle }: { report: StockReport; card: 
       </header>
       <nav className="subnav" aria-label="Sections">
         {NAV.map(([id, name]) => <a key={id} href={`#${id}`} onClick={(event) => { event.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' }) }}>{name}</a>)}
-        <a href={href('prospect', report.symbol)}>Prospect</a>
       </nav>
       {report.warnings.length > 0 && <ul className="notes card">{report.warnings.map((text) => <li key={text}>{text}</li>)}</ul>}
 

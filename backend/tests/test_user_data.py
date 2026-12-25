@@ -26,8 +26,8 @@ def test_each_user_has_separate_items(data: UserData) -> None:
 
 
 def test_saving_one_item_keeps_the_others_and_null_deletes(data: UserData) -> None:
-    data.save("one@example.test", {"plan:PLTR": {"stop": "1"}, "estimate:MU": {"percent": 5}})
-    data.save("one@example.test", {"plan:PLTR": {"stop": "2"}, "estimate:MU": None})
+    data.save("one@example.test", {"plan:PLTR": {"stop": "1"}, "plan:MU": {"stop": "5"}})
+    data.save("one@example.test", {"plan:PLTR": {"stop": "2"}, "plan:MU": None})
     assert data.read("one@example.test") == {"plan:PLTR": {"stop": "2"}}
 
 

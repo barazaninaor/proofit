@@ -3,7 +3,6 @@ import { IdeasPage, type Shared } from './IdeasPage'
 import { isLoggedIn, onLoginChange, request } from './lib'
 import { Login } from './Login'
 import { MoversPage } from './MoversPage'
-import { ProspectPage } from './Prospect'
 import { flush, loadSaved, save, savedList, useSaved } from './saved'
 import { StockPage } from './StockPage'
 import type { Criteria, Ideas } from './types'
@@ -12,9 +11,9 @@ import { WatchlistsPage } from './WatchlistsPage'
 
 // Links from the earlier version of the site still open the right page.
 const PAGES: Record<string, Page> = {
-  ideas: 'ideas', watchlists: 'watchlists', movers: 'movers', analyze: 'analyze', prospect: 'prospect', hot: 'movers', screener: 'watchlists',
+  ideas: 'ideas', watchlists: 'watchlists', movers: 'movers', analyze: 'analyze', prospect: 'analyze', hot: 'movers', screener: 'watchlists',
 }
-const TITLES: Record<Page, string> = { ideas: 'Ideas', watchlists: 'Watchlists', movers: 'Movers', analyze: 'Analyze', prospect: 'Prospect' }
+const TITLES: Record<Page, string> = { ideas: 'Ideas', watchlists: 'Watchlists', movers: 'Movers', analyze: 'Analyze' }
 
 function readRoute(): { page: Page; symbol: string } {
   const [name = '', query = ''] = window.location.hash.slice(1).split('?', 2)
@@ -110,7 +109,6 @@ function Site() {
         {page === 'watchlists' && <WatchlistsPage {...shared} />}
         {page === 'movers' && <MoversPage {...shared} />}
         {page === 'analyze' && <StockPage key={symbol} symbol={symbol} {...shared} />}
-        {page === 'prospect' && <ProspectPage initialSymbol={symbol} onSelectSymbol={(name) => go('prospect', name)} />}
       </main>
       <Footer />
     </>

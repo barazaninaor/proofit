@@ -89,7 +89,7 @@ window.addEventListener('beforeunload', (event) => {
 })
 
 /* Earlier versions saved in the browser. Move that once, and never replace what the database has. */
-const OLD = { watchlist: 'swing-matrix-watchlist', recent: 'proofit-recent', portfolio: 'proofit-portfolio-size', plans: 'proofit-plans', estimates: 'proofit-prospect-estimates' }
+const OLD = { watchlist: 'swing-matrix-watchlist', recent: 'proofit-recent', portfolio: 'proofit-portfolio-size', plans: 'proofit-plans' }
 const BACKUP = 'proofit-not-moved'
 
 function readOld(key: string): unknown {
@@ -106,10 +106,8 @@ function browserItems(): Record<string, unknown> {
   if (isStringList(watchlist)) items.watchlist = watchlist
   if (isStringList(recent)) items.recent = recent
   if (typeof portfolio === 'string') items['portfolio-size'] = portfolio
-  for (const [kind, key] of [['plan', OLD.plans], ['estimate', OLD.estimates]]) {
-    const values = readOld(key)
-    if (isRecord(values)) for (const [symbol, value] of Object.entries(values)) if (/^[A-Z0-9.^=-]{1,20}$/.test(symbol)) items[`${kind}:${symbol}`] = value
-  }
+  const plans = readOld(OLD.plans)
+  if (isRecord(plans)) for (const [symbol, value] of Object.entries(plans)) if (/^[A-Z0-9.^=-]{1,20}$/.test(symbol)) items[`plan:${symbol}`] = value
   return items
 }
 

@@ -4,11 +4,11 @@ import { leave } from './saved'
 import type { SymbolMatch } from './types'
 
 export type Go = (page: Page, symbol?: string) => void
-export type Page = 'ideas' | 'watchlists' | 'movers' | 'analyze' | 'prospect'
+export type Page = 'ideas' | 'watchlists' | 'movers' | 'analyze'
 
 export const href = (page: Page, symbol?: string) => `#${page}${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ''}`
 
-const LINKS: [Page, string][] = [['ideas', 'Ideas'], ['watchlists', 'Watchlists'], ['movers', 'Movers'], ['prospect', 'Prospect']]
+const LINKS: [Page, string][] = [['ideas', 'Ideas'], ['watchlists', 'Watchlists'], ['movers', 'Movers']]
 
 export function NavBar({ page }: { page?: Page }) {
   const [open, setOpen] = useState(false)

@@ -9,7 +9,7 @@ document and stock-selection spreadsheet. The design follows Analystick.
   reverse split, IPO, buzz, bio) and sector, filled from the daily screens.
 - **Stock page**: the course spreadsheet as a filled table, setups, charts, a
   trade plan with risk and reward and checks across your open trades, competitors, and optional AI analysis.
-- **Movers** (S&P 500) and **Prospect** (long-term value).
+- **Movers**: large moves in the S&P 500.
 
 It is an analysis tool, not investment advice.
 
@@ -80,8 +80,8 @@ into the Neon `stocks` table when the saved list is missing or was last updated
 in a prior month; the list is also checked daily while the server is running.
 Set `GEMINI_API_KEY` in Render's environment if Gemini analysis
 is required. Do not put database URLs or API keys in GitHub files.
-The watchlist, trade plans, portfolio size, growth estimates and recent symbols
-of each user are in the `user_data` table. The browser keeps only the login.
+The watchlist, trade plans, portfolio size and recent symbols of each
+user are in the `user_data` table. The browser keeps only the login.
 
 GitHub Pages is configured to call
 `https://proofit-backend.onrender.com`. Render's free service may sleep between
@@ -108,15 +108,6 @@ the selected stock report, your saved research notes, and the complete supplied
 course textbook to Google's Gemini API. Requests are stateless. The model
 reviews every research-card section but must leave unsupported or missing
 market facts unavailable. Without a key, the rest of the site still works.
-
-## Prospect valuation
-
-The Prospect page reads ROIC.ai's public company and financial-statement HTML
-pages for the selected symbol only. Results are cached for 24 hours; no ROIC.ai
-API key or bulk import is used. If ROIC.ai blocks a page request or omits a
-statement, Prospect reports that data as unavailable instead of substituting
-another source. The corrected spreadsheet calculations and valuation
-thresholds are configured in `backend/config/rules.yaml`.
 
 ## GitHub Pages preview
 

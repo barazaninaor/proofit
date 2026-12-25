@@ -96,21 +96,10 @@ portfolio_risk:
   maximum_index_etf_allocation_percent: 100
   index_etfs: [SPY, QQQ, DIA]
 
-prospect:
-  big_five_threshold: 0.10
-  max_debt_years: 3
-  minimum_return: 0.15
-  projection_years: 10
-  mos_factor: 0.5
-  pe_factor: 2
-  roic_long_years: 10
-  analyst_stale_days: 120
-
 cache:
   stock_seconds: 900
   peer_seconds: 86400
   market_scan_seconds: 900
-  prospect_seconds: 86400
   symbols_seconds: 86400
   fallback_symbols_seconds: 300
   financials_seconds: 21600

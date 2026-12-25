@@ -1,4 +1,4 @@
-"""What a user saved: watchlist, trade plans, portfolio size, growth estimates and recent symbols."""
+"""What a user saved: watchlist, trade plans, portfolio size and recent symbols."""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from .auth import Auth
 
-ITEM_NAME = re.compile(r"(watchlist|recent|portfolio-size|(plan|estimate):[A-Z0-9.^=-]{1,20})")
+ITEM_NAME = re.compile(r"(watchlist|recent|portfolio-size|plan:[A-Z0-9.^=-]{1,20})")
 MAX_ITEM_CHARACTERS = 50_000
 
 TABLE = """

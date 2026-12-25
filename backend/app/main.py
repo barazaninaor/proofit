@@ -5,7 +5,7 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -30,9 +30,7 @@ from .gemini_analysis import (
     generate_stock_analysis,
 )
 from .market_data import MarketDataSource
-from .prospect import build_prospect
 from .provider import NEW_YORK, DataProviderError, YFinanceProvider
-from .roic import ROICProvider, ROICProviderError, ROICTickerNotFound
 from .rules import analyze_stock, complete_weekly_candles, matches_screener, peer_comparison
 from .scanner import DailyScanner, ideas_response
 from .universe import sync_sp500_if_due
@@ -72,10 +70,6 @@ fmp_provider = FMPProvider(
     os.getenv("FMP_API_KEY", ""),
     CONFIG["fmp"],
     hosted=bool(os.getenv("RENDER")),
-)
-roic_provider = ROICProvider(
-    cache,
-    cache_ttl_seconds=int(CONFIG["cache"]["prospect_seconds"]),
 )
 scanner = DailyScanner(
     cache,
@@ -130,7 +124,6 @@ async def lifespan(_app: FastAPI):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        roic_provider.close()
 
 
 app = FastAPI(
@@ -351,21 +344,6 @@ def ai_status() -> dict[str, Any]:
 @app.get("/api/symbols")
 def symbols(q: str = Query(min_length=1, max_length=12)) -> dict[str, Any]:
     return provider.search_symbols(q)
-
-
-@app.get("/api/prospect/{symbol}")
-def prospect(
-    symbol: str,
-    g_analyst: float | None = Query(default=None, ge=-1.0),
-    g_analyst_date: date | None = None,
-) -> dict[str, Any]:
-    try:
-        raw = roic_provider.get_prospect_data(symbol)
-    except ROICTickerNotFound as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ROICProviderError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from error
-    return build_prospect(raw, CONFIG["prospect"], g_analyst, g_analyst_date)
 
 
 @app.get("/api/stocks/{symbol}")
