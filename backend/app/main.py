@@ -36,6 +36,7 @@ from .roic import ROICProvider, ROICProviderError, ROICTickerNotFound
 from .rules import analyze_stock, complete_weekly_candles, matches_screener, peer_comparison
 from .scanner import DailyScanner, ideas_response
 from .universe import sync_sp500_if_due
+from .user_data import UserData
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +52,7 @@ cache: CacheStore = (
     else SQLiteCache(ROOT / "backend" / "data" / "market_cache.sqlite3")
 )
 auth = Auth(cache)
+user_data = UserData(auth)
 provider = YFinanceProvider(
     cache,
     stock_ttl=int(CONFIG["cache"]["stock_seconds"]),
@@ -181,7 +183,7 @@ def _fill_company_facts(raw: dict[str, Any]) -> None:
     except FinvizProviderError as error:
         LOGGER.warning("Company facts for %s are unavailable: %s", raw["symbol"], error)
         return
-    filled = {name: value for name, value in facts.items() if raw.get(name) is None}
+    filled = {name: value for name, value in facts.items() if raw.get(name) is None or raw[name] == raw["symbol"]}
     if not filled:
         return
     raw.update(filled)
@@ -309,6 +311,21 @@ def log_in(body: Credentials, request: Request) -> dict[str, str]:
 @app.post("/auth/logout")
 def log_out(request: Request) -> dict[str, str]:
     auth.logout(bearer_token(request))
+    return {"status": "ok"}
+
+
+class SavedItems(BaseModel):
+    items: dict[str, Any] = Field(max_length=500)
+
+
+@app.get("/api/user-data")
+def read_user_data(request: Request) -> dict[str, Any]:
+    return {"username": request.state.username, "items": user_data.read(request.state.username)}
+
+
+@app.post("/api/user-data")
+def save_user_data(body: SavedItems, request: Request) -> dict[str, str]:
+    user_data.save(request.state.username, body.items)
     return {"status": "ok"}
 
 

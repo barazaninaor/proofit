@@ -149,13 +149,16 @@ def test_finviz_fills_company_facts() -> None:
     html = """<a href="/screener/stocks?v=111&f=sec_financial" class="quote-header_category" title="Financial">Financial</a>
     <a href="/screener/stocks?v=111&f=industry_banks" class="quote-header_category" title="Banks &amp; Loans">Banks</a>
     <a href="/screener/stocks?v=111&f=geo_usa" class="quote-header_category" title="USA">USA</a>
+    <h2 class="quote-header_ticker-wrapper_company text-lg"> <a href="#">Big &amp; Bank
+ Inc</a> </h2><h2>Other</h2>
     <div class="quote_profile-bio">Lends <b>money</b>.</div><div>Other</div>"""
     profile = parse_finviz_profile(html)
-    assert profile == {"Sector": "Financial", "Industry": "Banks & Loans", "Description": "Lends money."}
+    assert profile == {"Sector": "Financial", "Industry": "Banks & Loans", "Description": "Lends money.", "Company": "Big & Bank Inc"}
     facts = company_facts(
         profile | {"Market Cap": "501.56B", "Shs Float": "2.21B", "Short Float": "2.28%", "Dividend TTM": "2.12 (2.25%)", "EPS (ttm)": "-1.43", "IPO": "Sep 30, 2020", "Earnings": "Jan 28 AMC"},
         date(2026, 12, 25),
     )
+    assert facts["name"] == "Big & Bank Inc"
     assert facts["sector"] == "Financial Services" and facts["market_cap"] == 501.56e9 and facts["float_shares"] == 2.21e9
     assert (facts["short_percent_float"], facts["dividend_yield"], facts["trailing_eps"]) == (2.28, 2.25, -1.43)
     assert (facts["first_trade_date"], facts["next_earnings"]) == ("2020-09-30", "2027-01-28")

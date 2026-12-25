@@ -54,27 +54,34 @@ class Auth:
     def __init__(self, cache: CacheStore) -> None:
         self.cache = cache
         self._failures: dict[str, deque[float]] = defaultdict(deque)
-        self._checked: dict[str, float] = {}
+        self._checked: dict[str, tuple[float, str]] = {}  # until when, and who
         for table in TABLES:
-            self._run(table)
+            self.run(table)
 
-    def _run(self, query: str, values: tuple[Any, ...] = ()) -> tuple[Any, ...] | None:
-        """Runs one statement and returns its first row, if it has rows."""
-        if isinstance(self.cache, PostgresCache):
-            query = query.replace("?", "%s")
+    def run_many(self, statements: list[tuple[str, list[tuple[Any, ...]]]]) -> list[tuple[Any, ...]]:
+        """Runs each statement once for each group of values, all or nothing. Returns the last rows."""
+        rows: list[tuple[Any, ...]] = []
         with closing(self.cache._connect()) as connection, connection:
-            cursor = connection.execute(query, values)
-            return cursor.fetchone() if cursor.description else None
+            for query, groups in statements:
+                if isinstance(self.cache, PostgresCache):
+                    query = query.replace("?", "%s")
+                for values in groups:
+                    cursor = connection.execute(query, values)
+                    rows = cursor.fetchall() if cursor.description else []
+        return rows
+
+    def run(self, query: str, values: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+        return self.run_many([(query, [values])])
 
     def set_user(self, username: str, password_hash: str) -> None:
         """Adds a user or replaces the password. A new password ends the open sessions."""
         name = username.strip().lower()
-        self._run(
+        self.run(
             "INSERT INTO users (username, password_hash) VALUES (?, ?) "
             "ON CONFLICT (username) DO UPDATE SET password_hash = excluded.password_hash",
             (name, password_hash),
         )
-        self._run("DELETE FROM user_sessions WHERE username = ?", (name,))
+        self.run("DELETE FROM user_sessions WHERE username = ?", (name,))
         self._checked.clear()
 
     def login(self, client: str, username: str, password: str) -> str:
@@ -86,18 +93,18 @@ class Auth:
                 failures.popleft()
         if len(recent) >= MAX_FAILURES or len(everywhere) >= MAX_FAILURES_ANY_ADDRESS:
             raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
-        row = self._run("SELECT password_hash FROM users WHERE username = ?", (name,))
+        rows = self.run("SELECT password_hash FROM users WHERE username = ?", (name,))
         # Always check a hash, so that timing does not reveal which usernames exist.
-        valid = bcrypt.checkpw(password.encode()[:72], (row[0] if row else _DUMMY_HASH).encode())
-        if row is None or not valid:
+        valid = bcrypt.checkpw(password.encode()[:72], (rows[0][0] if rows else _DUMMY_HASH).encode())
+        if not rows or not valid:
             recent.append(now)
             everywhere.append(now)
             raise HTTPException(401, "Wrong username or password.")
         recent.clear()
         everywhere.clear()
         token = secrets.token_urlsafe(32)
-        self._run("DELETE FROM user_sessions WHERE expires_at <= ?", (time.time(),))
-        self._run(
+        self.run("DELETE FROM user_sessions WHERE expires_at <= ?", (time.time(),))
+        self.run(
             "INSERT INTO user_sessions (token_hash, username, expires_at) VALUES (?, ?, ?)",
             (_token_hash(token), name, time.time() + SESSION_SECONDS),
         )
@@ -105,21 +112,26 @@ class Auth:
 
     def logout(self, token: str) -> None:
         self._checked.pop(_token_hash(token), None)
-        self._run("DELETE FROM user_sessions WHERE token_hash = ?", (_token_hash(token),))
+        self.run("DELETE FROM user_sessions WHERE token_hash = ?", (_token_hash(token),))
 
-    def is_valid(self, token: str) -> bool:
+    def user_of(self, token: str) -> str | None:
         key, now = _token_hash(token), time.time()
-        if self._checked.get(key, 0) > now:
-            return True
-        row = self._run("SELECT expires_at FROM user_sessions WHERE token_hash = ?", (key,))
-        if row is None or row[0] <= now:
+        until, username = self._checked.get(key, (0.0, ""))
+        if until > now:
+            return username
+        rows = self.run("SELECT expires_at, username FROM user_sessions WHERE token_hash = ?", (key,))
+        if not rows or rows[0][0] <= now:
             self._checked.pop(key, None)
-            return False
-        self._checked[key] = min(now + RECHECK_SECONDS, row[0])
-        return True
+            return None
+        expires_at, username = rows[0]
+        self._checked[key] = (min(now + RECHECK_SECONDS, expires_at), username)
+        return username
 
     def require_user(self, request: Request) -> None:
-        if request.url.path not in PUBLIC_PATHS and not self.is_valid(bearer_token(request)):
+        if request.url.path in PUBLIC_PATHS:
+            return
+        request.state.username = self.user_of(bearer_token(request))
+        if request.state.username is None:
             raise HTTPException(401, "Please log in.")
 
 

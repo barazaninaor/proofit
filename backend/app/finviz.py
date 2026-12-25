@@ -102,7 +102,7 @@ def parse_finviz_snapshot(html: str) -> dict[str, str]:
 
 
 class _ProfileParser(HTMLParser):
-    """Reads sector, industry and exchange from the page header, and the company description."""
+    """Reads name, sector, industry and exchange from the page header, and the company description."""
 
     LABELS = {"sec": "Sector", "industry": "Industry", "exch": "Exchange"}
 
@@ -110,6 +110,7 @@ class _ProfileParser(HTMLParser):
         super().__init__()
         self.found: dict[str, str] = {}
         self._description: list[str] | None = None
+        self._name: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
@@ -118,12 +119,16 @@ class _ProfileParser(HTMLParser):
             group = parse_qs(urlparse(values.get("href") or "").query).get("f", [""])[0].split("_")[0]
             if group in self.LABELS and values.get("title"):
                 self.found.setdefault(self.LABELS[group], str(values["title"]))
+        elif tag == "h2" and "ticker-wrapper_company" in names:
+            self._name = []
         elif tag == "div" and "quote_profile-bio" in names and "Description" not in self.found:
             self._description = []
 
     def handle_data(self, data: str) -> None:
         if self._description is not None:
             self._description.append(data)
+        if self._name is not None:
+            self._name.append(data)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "div" and self._description is not None:
@@ -131,6 +136,11 @@ class _ProfileParser(HTMLParser):
             if text:
                 self.found["Description"] = text
             self._description = None
+        elif tag == "h2" and self._name is not None:
+            name = " ".join("".join(self._name).split())
+            if name:
+                self.found["Company"] = name
+            self._name = None
 
 
 def parse_finviz_profile(html: str) -> dict[str, str]:
@@ -177,6 +187,7 @@ def company_facts(snapshot: dict[str, str], today: date) -> dict[str, Any]:
     facts = {
         "quote_type": "ETF" if snapshot.get("Asset Type") else "EQUITY" if snapshot.get("Market Cap") else None,
         "fund_category": snapshot.get("Category") if snapshot.get("Asset Type") else None,
+        "name": snapshot.get("Company"),
         "exchange": snapshot.get("Exchange"),
         "sector": "Financial Services" if sector == "Financial" else sector,
         "industry": snapshot.get("Industry"),
@@ -240,7 +251,7 @@ class FinvizProvider:
         normalized_symbol = symbol.strip().upper()
         if not SYMBOL_PATTERN.fullmatch(normalized_symbol):
             raise FinvizProviderError("The stock symbol is invalid.")
-        cached: Any = self.cache.get(f"snapshot:finviz:v2:{normalized_symbol}")
+        cached: Any = self.cache.get(f"snapshot:finviz:v3:{normalized_symbol}")
         if isinstance(cached, dict):
             return cached
         return self._load_page(normalized_symbol)[1]
@@ -254,7 +265,7 @@ class FinvizProvider:
         if peers:
             self.cache.set(f"peers:finviz:v1:{symbol}", peers, self.peer_ttl_seconds)
         if snapshot:
-            self.cache.set(f"snapshot:finviz:v2:{symbol}", snapshot, self.peer_ttl_seconds)
+            self.cache.set(f"snapshot:finviz:v3:{symbol}", snapshot, self.peer_ttl_seconds)
         return peers, snapshot
 
     def _fetch_html(self, url: str, lookup: str) -> str:

@@ -80,8 +80,8 @@ into the Neon `stocks` table when the saved list is missing or was last updated
 in a prior month; the list is also checked daily while the server is running.
 Set `GEMINI_API_KEY` in Render's environment if Gemini analysis
 is required. Do not put database URLs or API keys in GitHub files.
-Growth estimates entered on the Prospect page are saved in the current
-browser's local storage.
+The watchlist, trade plans, portfolio size, growth estimates and recent symbols
+of each user are in the `user_data` table. The browser keeps only the login.
 
 GitHub Pages is configured to call
 `https://proofit-backend.onrender.com`. Render's free service may sleep between
@@ -146,4 +146,4 @@ To confirm which Yahoo Finance fields are actually returned, run
 - Course-derived thresholds are in `backend/config/rules.yaml`. Fields that
   cannot be verified are returned as `null` and shown as unavailable.
 - Screen results are filter matches, not a score, probability, or trade signal.
-  The trade plan is saved in the current browser's local storage.
+  The trade plan is saved in the database for the user who is logged in.

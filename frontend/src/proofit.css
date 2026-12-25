@@ -59,3 +59,6 @@ td.wrap { white-space: normal; min-width: 180px; }
   .table-wrap th:first-child .what { min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 .editor-fields.spaced { margin-top: 18px; }
+
+.save-error { position: sticky; top: 0; z-index: 20; margin: 0; padding: 12px 20px; text-align: center; background: #3a1518; color: #ffc9c9; }
+.save-error .btn { margin-left: 10px; }

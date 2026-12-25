@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { logOut, request, titleCase } from './lib'
+import { request, titleCase } from './lib'
+import { leave } from './saved'
 import type { SymbolMatch } from './types'
 
 export type Go = (page: Page, symbol?: string) => void
@@ -25,7 +26,7 @@ export function NavBar({ page }: { page?: Page }) {
         {LINKS.map(([id, name]) => (
           <a key={id} href={href(id)} className={page === id ? 'active' : ''} aria-current={page === id ? 'page' : undefined} onClick={close}>{name}</a>
         ))}
-        <button onClick={logOut}>Log Out</button>
+        <button onClick={leave}>Log Out</button>
       </div>}
     </nav>
   )

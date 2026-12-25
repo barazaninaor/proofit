@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Factors, type Shared } from './IdeasPage'
-import { compact, money, percent, remember, request, share, times, titleCase, tone } from './lib'
+import { compact, money, percent, request, share, times, titleCase, tone } from './lib'
+import { remember, useSaved } from './saved'
 import { PriceChart, type ChartLevel } from './PriceChart'
 import { readPlan, TradePlan, type Plan } from './TradePlan'
 import type { CourseCard, CourseRow, StockReport } from './types'
@@ -41,7 +42,7 @@ export function StockPage({ symbol, watchlist, toggle, go }: Shared & { symbol: 
 }
 
 function View({ report, card, watchlist, toggle }: { report: StockReport; card: CourseCard; watchlist: string[]; toggle: (symbol: string) => void }) {
-  const [plan, setPlan] = useState<Plan>(() => readPlan(report.symbol))
+  const plan = readPlan(useSaved().items, report.symbol)
   const levels = useMemo<ChartLevel[]>(() => [
     ...card.levels.support.slice(0, 2).map((level) => ({ price: level.price, label: 'Support', color: '#22c55e' })),
     ...card.levels.resistance.slice(0, 2).map((level) => ({ price: level.price, label: 'Resistance', color: '#ef4444' })),
@@ -52,7 +53,7 @@ function View({ report, card, watchlist, toggle }: { report: StockReport; card: 
     <>
       <header className="stock-head">
         <div>
-          <h1>{report.name} <span className="ticker">{report.symbol}</span></h1>
+          <h1>{report.name !== report.symbol && `${report.name} `}<span className="ticker">{report.symbol}</span></h1>
           <p className="muted">{[report.sector, report.industry, report.market_cap_class].filter(Boolean).join(' · ')}</p>
           <WatchButton symbol={report.symbol} watchlist={watchlist} toggle={toggle} />
         </div>
@@ -120,7 +121,7 @@ function View({ report, card, watchlist, toggle }: { report: StockReport; card: 
         <p className="muted"><span className="mark yes">✓</span> supports the course rule <span className="mark watch-mark">!</span> needs attention. No mark means information only.</p>
       </Section>
 
-      <TradePlan symbol={report.symbol} card={card} plan={plan} setPlan={setPlan} />
+      <TradePlan symbol={report.symbol} card={card} plan={plan} />
       <Competitors symbol={report.symbol} own={report} />
       <Research symbol={report.symbol} />
     </>

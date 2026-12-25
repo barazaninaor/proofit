@@ -23,7 +23,8 @@ export async function logIn(username: string, password: string) {
   saveToken(token)
 }
 
-export function logOut() {
+/** The login stays in the browser, because it is what proves to the server who asks. */
+export function endSession() {
   request('/auth/logout', { method: 'POST' }).catch(() => {}) // The token also expires on the server.
   saveToken(null)
 }
@@ -88,29 +89,6 @@ export function titleCase(text: string): string {
   }).join('')
 }
 
-export function readStored<T>(key: string, fallback: T, valid: (value: unknown) => boolean): T {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
-    return valid(value) ? (value as T) : fallback
-  } catch {
-    return fallback
-  }
-}
-
-/** Returns false when the browser refuses to save, for example in private mode. */
-export function store(key: string, value: unknown): boolean {
-  try {
-    localStorage.setItem(key, JSON.stringify(value))
-    return true
-  } catch {
-    return false
-  }
-}
-
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 export const isStringList = (value: unknown) => Array.isArray(value) && value.every((item) => typeof item === 'string')
-
-const RECENT = 'proofit-recent'
-export const recentSymbols = () => readStored<string[]>(RECENT, [], isStringList)
-export const remember = (symbol: string) => store(RECENT, [symbol, ...recentSymbols().filter((item) => item !== symbol)].slice(0, 6))

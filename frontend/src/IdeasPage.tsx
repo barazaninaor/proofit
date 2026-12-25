@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { compact, day, money, percent, recentSymbols, share, times, tone } from './lib'
+import { compact, day, money, percent, share, times, tone } from './lib'
+import { recentSymbols } from './saved'
 import type { Criteria, IdeaMatch, Ideas, IdeaScreen } from './types'
 import { Empty, Failed, href, Loading, Section, Spark, SymbolSearch, WatchButton, type Go } from './ui'
 

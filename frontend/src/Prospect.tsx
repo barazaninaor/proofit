@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { percent, request, titleCase } from './lib'
+import { isRecord, percent, request, titleCase } from './lib'
+import { readSaved, save } from './saved'
 import type { ProspectReport } from './types'
 import { Empty, Loading, SymbolSearch } from './ui'
-
-const PROSPECT_ESTIMATES_KEY = 'proofit-prospect-estimates'
 
 interface SavedGrowthEstimate {
   percent: number
@@ -16,39 +15,10 @@ type ProspectDisplayRow = {
   values: Record<string, number | null>
 }
 
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 function readGrowthEstimate(symbol: string): SavedGrowthEstimate | null {
-  const raw = localStorage.getItem(PROSPECT_ESTIMATES_KEY)
-  if (!raw) return null
-  const parsed: unknown = JSON.parse(raw)
-  if (!isObjectRecord(parsed)) {
-    throw new Error('Saved Prospect estimates are not in a readable format.')
-  }
-  const value = parsed[symbol]
-  if (
-    !isObjectRecord(value) ||
-    typeof value.percent !== 'number' ||
-    !Number.isFinite(value.percent) ||
-    typeof value.date !== 'string'
-  ) {
-    return null
-  }
+  const value = readSaved(`estimate:${symbol}`)
+  if (!isRecord(value) || typeof value.percent !== 'number' || typeof value.date !== 'string') return null
   return { percent: value.percent, date: value.date }
-}
-
-function writeGrowthEstimate(symbol: string, estimate: SavedGrowthEstimate | null) {
-  const raw = localStorage.getItem(PROSPECT_ESTIMATES_KEY)
-  const parsed: unknown = raw ? JSON.parse(raw) : {}
-  if (!isObjectRecord(parsed)) {
-    throw new Error('Saved Prospect estimates are not in a readable format.')
-  }
-  const values = { ...parsed }
-  if (estimate) values[symbol] = estimate
-  else delete values[symbol]
-  localStorage.setItem(PROSPECT_ESTIMATES_KEY, JSON.stringify(values))
 }
 
 function prospectPrice(value: number | null, currency: string | null): string {
@@ -150,24 +120,16 @@ export function ProspectPage({
     }
 
     const controller = new AbortController()
-    let estimate: SavedGrowthEstimate | null = null
-    let storageError = ''
-    try {
-      estimate = readGrowthEstimate(initialSymbol)
-    } catch (readError) {
-      storageError = readError instanceof Error
-        ? readError.message
-        : 'Could not read the saved growth estimate.'
-    }
+    const estimate = readGrowthEstimate(initialSymbol)
     setSavedEstimate(estimate)
     setGrowthInput(estimate ? String(estimate.percent) : '')
     setReport(null)
     setLoading(true)
-    setError(storageError)
+    setError('')
     fetchProspect(initialSymbol, estimate, controller.signal)
       .then((result) => {
         setReport(result)
-        if (!storageError) setError('')
+        setError('')
       })
       .catch((requestError: Error) => {
         if (requestError.name !== 'AbortError') setError(requestError.message)
@@ -193,17 +155,10 @@ export function ProspectPage({
     const estimate = percentValue == null
       ? null
       : { percent: percentValue, date: new Date().toISOString().slice(0, 10) }
-    let storageError = ''
-    try {
-      writeGrowthEstimate(initialSymbol, estimate)
-    } catch (writeError) {
-      storageError = writeError instanceof Error
-        ? writeError.message
-        : 'Could not save this estimate in the current browser.'
-    }
+    save(`estimate:${initialSymbol}`, estimate)
     setSavedEstimate(estimate)
     setLoading(true)
-    setError(storageError)
+    setError('')
     try {
       setReport(await fetchProspect(initialSymbol, estimate))
     } catch (requestError) {
@@ -355,7 +310,7 @@ export function ProspectPage({
                 </button>
               </div>
               <span className="muted">
-                Without an estimate, historical BVPS growth is used. Values are saved in this browser only.
+                Without an estimate, historical BVPS growth is used. Values are saved in your account.
                 {savedEstimate ? ` Saved ${savedEstimate.percent}% on ${savedEstimate.date}.` : ''}
               </span>
             </form>

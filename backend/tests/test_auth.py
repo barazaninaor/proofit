@@ -23,22 +23,22 @@ def auth(tmp_path: Path) -> Auth:
 
 def test_login_gives_a_token_that_logout_ends(auth: Auth) -> None:
     token = auth.login("home", NAME.upper(), PASSWORD)
-    assert auth.is_valid(token)
-    assert token not in str(auth._run("SELECT * FROM user_sessions"))
+    assert auth.user_of(token) == NAME
+    assert token not in str(auth.run("SELECT * FROM user_sessions"))
     auth.logout(token)
-    assert not auth.is_valid(token)
-    assert not auth.is_valid("")
+    assert not auth.user_of(token)
+    assert not auth.user_of("")
 
 
 def test_session_expires_and_new_password_ends_it(auth: Auth, monkeypatch: pytest.MonkeyPatch) -> None:
     token = auth.login("home", NAME, PASSWORD)
     auth.set_user(NAME, hash_password("another password"))
-    assert not auth.is_valid(token)
+    assert not auth.user_of(token)
     token = auth.login("home", NAME, "another password")
-    assert auth.is_valid(token)
+    assert auth.user_of(token) == NAME
     later = auth_module.time.time() + auth_module.SESSION_SECONDS + 1
     monkeypatch.setattr(auth_module.time, "time", lambda: later)
-    assert not auth.is_valid(token)
+    assert not auth.user_of(token)
 
 
 def test_wrong_passwords_are_refused_and_then_blocked(auth: Auth) -> None:

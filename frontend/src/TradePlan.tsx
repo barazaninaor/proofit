@@ -1,10 +1,10 @@
-import { useState } from 'react'
-import { isRecord, money, readStored, store } from './lib'
+import { isRecord, money } from './lib'
+import { save, useSaved, type Items } from './saved'
 import type { CourseCard } from './types'
 import { Section } from './ui'
 
-const PLANS = 'proofit-plans'
-const PORTFOLIO = 'proofit-portfolio-size'
+const PLAN = 'plan:'
+const PORTFOLIO = 'portfolio-size'
 
 export interface Plan {
   entryPrice: string
@@ -23,31 +23,28 @@ export interface Plan {
 }
 const EMPTY: Plan = { entryPrice: '', stop: '', target: '', percent: '', horizon: '', goals: '', entry: '', adjustments: '', notes: '', status: '', sector: '', speculative: '' }
 
-export function readPlan(symbol: string): Plan {
-  const saved = readStored<Record<string, unknown>>(PLANS, {}, isRecord)[symbol]
+export function readPlan(items: Items | null, symbol: string): Plan {
+  const saved = items?.[PLAN + symbol]
   if (!isRecord(saved)) return EMPTY
   return Object.fromEntries(Object.keys(EMPTY).map((key) => [key, typeof saved[key] === 'string' ? saved[key] : ''])) as unknown as Plan
 }
 
 /** Open trades in other stocks, with their part of the portfolio. */
-function otherOpenTrades(symbol: string) {
-  return Object.keys(readStored<Record<string, unknown>>(PLANS, {}, isRecord))
-    .filter((name) => name !== symbol).map((name) => ({ symbol: name, ...readPlan(name) }))
+function otherOpenTrades(items: Items | null, symbol: string) {
+  return Object.keys(items ?? {}).filter((key) => key.startsWith(PLAN)).map((key) => key.slice(PLAN.length))
+    .filter((name) => name !== symbol).map((name) => ({ symbol: name, ...readPlan(items, name) }))
     .filter((item) => item.status === 'Open').map((item) => ({ ...item, size: Number(item.percent) || 0 }))
 }
 
 const STATES = ['Planned', 'Open', 'Closed']
 const HORIZONS = ['Days', 'Weeks', 'Months', 'Longer']
 
-export function TradePlan({ symbol, card, plan, setPlan }: { symbol: string; card: CourseCard; plan: Plan; setPlan: (plan: Plan) => void }) {
-  const [portfolio, setPortfolio] = useState(() => readStored<string>(PORTFOLIO, '10000', (value) => typeof value === 'string'))
-  const [saved, setSaved] = useState(true)
+export function TradePlan({ symbol, card, plan }: { symbol: string; card: CourseCard; plan: Plan }) {
+  const { items, unsaved } = useSaved()
+  const savedSize = items?.[PORTFOLIO]
+  const portfolio = typeof savedSize === 'string' ? savedSize : '10000'
   const change = (key: keyof Plan, value: string) => update({ [key]: value })
-  const update = (values: Partial<Plan>) => {
-    const next = { ...plan, ...values }
-    setPlan(next)
-    setSaved(store(PLANS, { ...readStored<Record<string, unknown>>(PLANS, {}, isRecord), [symbol]: next }))
-  }
+  const update = (values: Partial<Plan>) => save(PLAN + symbol, { ...plan, ...values })
   const start = card.plan
   const { percent: limit, minimum_risk_reward, minimum_target_percent } = card.position_limit
   // Empty fields use the levels from the chart.
@@ -59,7 +56,7 @@ export function TradePlan({ symbol, card, plan, setPlan }: { symbol: string; car
   const valid = entry > 0 && stop > 0 && (stop < entry || open) && size > 0 && money_ > 0
   const gained = open && entry > 0 ? (card.price / entry - 1) * 100 : 0
   const safeStop = gained >= rules.protect_from_gain_percent ? Math.ceil((card.price - (card.price - entry) * rules.protect_risk_of_gain_percent / 100) * 100) / 100 : null
-  const others = otherOpenTrades(symbol)
+  const others = otherOpenTrades(items, symbol)
   const total = (items: { size: number }[]) => items.reduce((sum, item) => sum + item.size, 0) + (plan.status === 'Closed' || !(size > 0) ? 0 : size)
   const speculative = total(others.filter((item) => item.speculative === 'yes'))
   const sector = total(others.filter((item) => item.sector === rules.sector))
@@ -106,7 +103,7 @@ export function TradePlan({ symbol, card, plan, setPlan }: { symbol: string; car
           </div>
           <div className="editor-fields spaced">
             <label>Portfolio Size
-              <span className="input"><input type="number" min="0" step="any" inputMode="decimal" value={portfolio} onChange={(event) => { setPortfolio(event.target.value); setSaved(store(PORTFOLIO, event.target.value)) }} />$</span>
+              <span className="input"><input type="number" min="0" step="any" inputMode="decimal" value={portfolio} onChange={(event) => save(PORTFOLIO, event.target.value)} />$</span>
               <small>Your swing portfolio, used for every stock</small>
             </label>
             {field('percent', 'Part of the Portfolio', `Course ceiling: ${limit}%`, limit, '%')}
@@ -144,7 +141,7 @@ export function TradePlan({ symbol, card, plan, setPlan }: { symbol: string; car
           </ul>
         </div>
       </div>
-      <p className="muted">{saved ? 'Saved in this browser only.' : 'This browser did not allow saving, so the plan will be lost when you leave.'} A gap can pass the stop, so the real loss can be larger. Totals count this plan and your open trades. The report, gain and speculative rules come from the course group chat and were not tested on past data.</p>
+      <p className="muted">{unsaved ? 'Saving…' : 'Saved in your account.'} A gap can pass the stop, so the real loss can be larger. Totals count this plan and your open trades. The report, gain and speculative rules come from the course group chat and were not tested on past data.</p>
     </Section>
   )
 }
