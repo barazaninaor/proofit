@@ -147,9 +147,14 @@ class SQLiteCache:
             with connection:
                 connection.execute(
                     """
-                    INSERT OR IGNORE INTO short_interest_snapshots
+                    INSERT INTO short_interest_snapshots
                     (symbol, week, short_percent_float, shares_short, captured_at)
                     VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(symbol, week) DO UPDATE SET
+                        short_percent_float = excluded.short_percent_float,
+                        shares_short = excluded.shares_short,
+                        captured_at = excluded.captured_at
+                    WHERE short_interest_snapshots.short_percent_float IS NULL
                     """,
                     (symbol, week, short_percent_float, shares_short, captured_at),
                 )
@@ -377,7 +382,11 @@ class PostgresCache:
                 INSERT INTO short_interest_snapshots
                 (symbol, week, short_percent_float, shares_short, captured_at)
                 VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT(symbol, week) DO NOTHING
+                ON CONFLICT(symbol, week) DO UPDATE SET
+                    short_percent_float = excluded.short_percent_float,
+                    shares_short = excluded.shares_short,
+                    captured_at = excluded.captured_at
+                WHERE short_interest_snapshots.short_percent_float IS NULL
                 """,
                 (symbol, week, short_percent_float, shares_short, captured_at),
             )

@@ -172,6 +172,10 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
     news = stock.get("news") or []
     yahoo, candles = "Yahoo Finance", "Completed daily candles"
 
+    def origin(field: str) -> str:
+        return "Finviz" if field in (stock.get("finviz_fields") or []) else yahoo
+
+
     cap = stock.get("market_cap")
     shares = stock.get("float_shares")
     average_volume, volume = stock.get("average_volume_3m"), stock.get("relative_volume")
@@ -199,14 +203,14 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
         ])), trend_status.get(daily_trend or "", "info"), candles),
         row("Price", f"${price:,.2f}", f"{'Below' if price < criteria['price_below_usd'] else 'Above'} the $10 line of the course.",
             "watch" if price < criteria["price_below_usd"] else "info", candles),
-        row("Market Cap", money(cap), stock.get("market_cap_class") or "", source=yahoo),
+        row("Market Cap", money(cap), stock.get("market_cap_class") or "", source=origin("market_cap")),
         row("Float", count(shares), "" if shares is None else next(
             (f"Below {limit_ / 1e6:.0f}M shares: moves are sharper." for limit_ in sorted(criteria["max_filter_options"]["float_shares"]) if shares < limit_),
-            "Above 50M shares."), "watch" if shares is not None and shares < criteria["float_shares_watch"] else "info", yahoo),
+            "Above 50M shares."), "watch" if shares is not None and shares < criteria["float_shares_watch"] else "info", origin("float_shares")),
         row("Relative and Average Volume", None if average_volume is None else f"{NA if volume is None else f'{volume:.2f}×'} · {count(average_volume)} a day",
             "Below the 250K course minimum: hard to get out." if average_volume is not None and average_volume < criteria["average_volume_3m_min"] else "Last session against the average of the three months before it.",
             "watch" if average_volume is not None and average_volume < criteria["average_volume_3m_min"] else "good" if (volume or 0) >= screens["breakout_volume"] else "info", candles),
-        row("Exchange", extras.get("exchange_name") or stock.get("exchange"), source=yahoo),
+        row("Exchange", extras.get("exchange_name") or stock.get("exchange"), source=origin("exchange")),
         row("Index", finviz.get("Index") or ("S&P 500" if facts["in_sp500"] else "Not in the S&P 500" if facts["in_sp500"] is False else None), source="Finviz" if finviz.get("Index") else "S&P 500 list"),
         row("Performance by Period", "", source=candles, parts=[part(label, performance.get(key)) for label, key in (
             ("Week", "week"), ("Month", "month"), ("Quarter", "quarter"), ("Half year", "half_year"), ("Year", "year"))]),
@@ -216,8 +220,8 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
         row("Volatility (Week and Month)", None if month_range is None else f"{pct(week_range, False)} · {pct(month_range, False)}",
             f"Average daily range. ATR 14: {atr:.2f} ({atr / price * 100:.1f}% of the price)." if atr else "Average daily range.",
             "watch" if (month_range or 0) >= config["identity"]["high_volatility_percent"] else "info", candles),
-        row("Sector and Industry", " · ".join(filter(None, [stock.get("sector"), stock.get("industry")])) or None, source=yahoo),
-        row("What the Company Does", stock.get("industry") or ("Fund" if is_etf else None), stock.get("summary") or "", source=yahoo, long=True),
+        row("Sector and Industry", " · ".join(filter(None, [stock.get("sector"), stock.get("industry")])) or None, source=origin("sector")),
+        row("What the Company Does", stock.get("industry") or ("Fund" if is_etf else None), stock.get("summary") or "", source=origin("summary"), long=True),
         row("Competitors", ", ".join(peers.get("symbols") or []) or None, source="Finviz", symbols=peers.get("symbols") or []),
         row("Revenue and Profit Trend", None if growth is None and not annual else f"Revenue {pct(growth)} from a year ago",
             f"Last full year: revenue {pct(annual_growth)}. Net income in the last quarter: {pct(stock.get('earnings_growth_yoy'))} from a year ago.",
@@ -261,15 +265,17 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
     special = [
         row("Interesting Investors", None if not holders and not insiders else ", ".join(gurus) if gurus else f"{len(rising_holders)} of the {len(holders)} largest funds added shares" if holders else plural(len(buys), "insider purchase"),
             f"Institutions hold {pct(stock.get('institutions_percent'), False)}. Insiders in six months: {plural(len(buys), 'purchase')} ({money(sum(t['value'] or 0 for t in buys))}), {plural(len(sells), 'sale')} ({money(sum(t['value'] or 0 for t in sells))}). Only the ten largest holders are checked for the investors of lesson 2.",
-            "good" if gurus or buys else "info", yahoo),
+            "good" if gurus or buys else "info", yahoo) if holders or insiders or stock.get("institutions_percent") is None else
+        row("Interesting Investors", f"Institutions hold {pct(stock['institutions_percent'], False)}", f"Insiders hold {pct(stock.get('insiders_percent'), False)}. The names of the funds and the insider trades are unavailable.",
+            source=origin("institutions_percent")),
         row("Acquisition Potential", headline_count(acquisition), "Searched in recent headlines only. Read the news before deciding.", "watch" if acquisition else "info", yahoo, links=acquisition),
         row("Management Changes", headline_count(management), "Searched in recent headlines only.", "watch" if management else "info", yahoo, links=management),
         row("News", plural(len(news), "recent headline") if news else None, source=yahoo, links=news),
         row("Short Balance", None if short is None else f"{short:.1f}% of float",
             f"Days to cover: {stock['days_to_cover'] if stock.get('days_to_cover') is not None else NA}. Shares short changed {pct(change)} in a month. Reported {stock.get('short_date') or NA}." + (f" {len(snapshots)} weekly readings saved." if len(snapshots) > 1 else ""),
-            "watch" if (short or 0) >= criteria["short_percent_float_watch"] else "info", yahoo),
-        row("Company Announcements (Micro)", None if days_to_report is None else f"Reports on {facts['next_earnings']}", "" if days_to_report is None else f"In {days_to_report} days. Yahoo may show an estimated date.",
-            "watch" if days_to_report is not None and days_to_report <= screens["earnings_days"] else "info", yahoo),
+            "watch" if (short or 0) >= criteria["short_percent_float_watch"] else "info", origin("short_percent_float")),
+        row("Company Announcements (Micro)", None if days_to_report is None else f"Reports on {facts['next_earnings']}", "" if days_to_report is None else f"In {days_to_report} days. The date may be an estimate.",
+            "watch" if days_to_report is not None and days_to_report <= screens["earnings_days"] else "info", origin("next_earnings")),
         row("Economic Announcements (Macro)", None, "No free data source is connected. Check the dates of interest rate decisions, inflation and jobs reports.", links=[
             {"title": "Federal Reserve meeting calendar", "url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"}]),
     ]
@@ -299,7 +305,7 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
         row("Position Against the Main Trend Line", None if not line else f"{pct(line['distance_percent'])} from the line",
             f"Weekly line since {line['since']}, rising {line['yearly_slope_percent']:.0f}% a year." if line else "No rising weekly line with two or more lows.", "info" if not line else "good" if line["distance_percent"] >= 0 else "watch", "Weekly candles"),
         row("Forward Pricing (Analysts)", None if target is None else f"${target:,.2f} ({pct(target_change)})",
-            f"{stock.get('analyst_count') or 0:.0f} analysts, from {money(stock.get('target_low_price'))} to {money(stock.get('target_high_price'))}. Forward P/E: {stock['forward_pe'] if stock.get('forward_pe') is None else round(stock['forward_pe'], 1)}.".replace("None", NA), source=yahoo),
+            ("The average target of the analysts." if stock.get("analyst_count") is None else f"{stock['analyst_count']:.0f} analysts, from {money(stock.get('target_low_price'))} to {money(stock.get('target_high_price'))}.") + f" Forward P/E: {stock['forward_pe'] if stock.get('forward_pe') is None else round(stock['forward_pe'], 1)}.".replace("None", NA), source=origin("target_mean_price")),
         row("Forward Pricing (Yours)", None, "Set your target in the trade plan.", "user", "You", plan_key="target"),
     ]
 

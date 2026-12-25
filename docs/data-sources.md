@@ -61,6 +61,7 @@ does not pass a screen that needs it.
 | Price, volume, range, trend, gaps, candles, levels, Fibonacci | Completed Yahoo candles, calculated in `technicals.py` |
 | Size, float, short, targets, reports, EPS, holders, insiders | Yahoo Finance |
 | Index, competitors | Finviz stock page, cached for 24 hours |
+| Size, float, short, target, sector and description, when Yahoo returns no profile | Finviz stock page; the row names its source |
 | Acquisition and management | Keyword search in recent headlines only |
 | Economic announcements (macro) | No free source connected; shown as N/A |
 | Horizon, goals, entry, adjustments | Filled in by you in the trade plan |

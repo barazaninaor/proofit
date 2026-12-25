@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from .cache import CacheStore, PostgresCache, SQLiteCache
 from .course_card import build_course_card
-from .finviz import FinvizProvider, FinvizProviderError
+from .finviz import FinvizProvider, FinvizProviderError, company_facts
 from .gemini_analysis import (
     CourseMaterialError,
     GeminiAnalysisError,
@@ -29,7 +29,7 @@ from .gemini_analysis import (
 )
 from .market_data import MarketDataSource
 from .prospect import build_prospect
-from .provider import DataProviderError, YFinanceProvider
+from .provider import NEW_YORK, DataProviderError, YFinanceProvider
 from .roic import ROICProvider, ROICProviderError, ROICTickerNotFound
 from .rules import analyze_stock, complete_weekly_candles, matches_screener, peer_comparison
 from .scanner import DailyScanner, ideas_response
@@ -160,8 +160,33 @@ class ScreenerRequest(BaseModel):
     symbols: list[str] | None = None
     filters: ScreenerFilters = Field(default_factory=ScreenerFilters)
 
+def _fill_company_facts(raw: dict[str, Any]) -> None:
+    """Yahoo blocks company profiles on the hosted server. Finviz shows many of the same facts."""
+    if raw.get("quote_type") is not None:
+        return
+    now = datetime.now(NEW_YORK)
+    try:
+        facts = company_facts(finviz_provider.get_snapshot(raw["symbol"]), now.date())
+    except FinvizProviderError as error:
+        LOGGER.warning("Company facts for %s are unavailable: %s", raw["symbol"], error)
+        return
+    filled = {name: value for name, value in facts.items() if raw.get(name) is None}
+    if not filled:
+        return
+    raw.update(filled)
+    raw["finviz_fields"] = sorted(filled)
+    raw["warnings"] = [item for item in raw.get("warnings", []) if not item.startswith("Company profile data")]
+    raw["warnings"].append("Yahoo Finance did not return the company profile, so its facts come from Finviz.")
+    if "short_percent_float" in filled:
+        cache.save_short_snapshot(
+            raw["symbol"], now.strftime("%G-W%V"), filled["short_percent_float"],
+            raw.get("shares_short"), now.isoformat(timespec="seconds"),
+        )
+
+
 def _stock_report(symbol: str, include_analysis_data: bool = False) -> dict[str, Any]:
     raw = provider.get_stock(symbol)
+    _fill_company_facts(raw)
     if include_analysis_data:
         benchmark_settings = CONFIG["market_benchmarks"]
         sector_benchmark = (

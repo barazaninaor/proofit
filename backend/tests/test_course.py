@@ -12,7 +12,7 @@ from yfinance.exceptions import YFRateLimitError
 from backend.app import technicals as ta
 from backend.app.cache import SQLiteCache
 from backend.app.course_card import build_course_card
-from backend.app.finviz import parse_finviz_snapshot
+from backend.app.finviz import company_facts, parse_finviz_profile, parse_finviz_snapshot
 from backend.app.identity import classify, identity, position_limit
 from backend.app.market_data import MarketDataSource
 from backend.app.provider import DataProviderError, YFinanceProvider, _profile_fields
@@ -139,6 +139,33 @@ def test_finviz_snapshot_reads_label_and_value_cells() -> None:
     html = '<table class="js-snapshot-table"><tr><td>Index</td><td><b>S&amp;P 500</b></td><td>P/E</td><td>-</td></tr></table><table><tr><td>Other</td><td>1</td></tr></table>'
     assert parse_finviz_snapshot(html) == {"Index": "S&P 500"}
     assert parse_finviz_snapshot("<p>Changed page</p>") == {}
+
+
+def test_finviz_fills_company_facts() -> None:
+    html = """<a href="/screener/stocks?v=111&f=sec_financial" class="quote-header_category" title="Financial">Financial</a>
+    <a href="/screener/stocks?v=111&f=industry_banks" class="quote-header_category" title="Banks &amp; Loans">Banks</a>
+    <a href="/screener/stocks?v=111&f=geo_usa" class="quote-header_category" title="USA">USA</a>
+    <div class="quote_profile-bio">Lends <b>money</b>.</div><div>Other</div>"""
+    profile = parse_finviz_profile(html)
+    assert profile == {"Sector": "Financial", "Industry": "Banks & Loans", "Description": "Lends money."}
+    facts = company_facts(
+        profile | {"Market Cap": "501.56B", "Shs Float": "2.21B", "Short Float": "2.28%", "Dividend TTM": "2.12 (2.25%)", "EPS (ttm)": "-1.43", "IPO": "Sep 30, 2020", "Earnings": "Jan 28 AMC"},
+        date(2026, 12, 25),
+    )
+    assert facts["sector"] == "Financial Services" and facts["market_cap"] == 501.56e9 and facts["float_shares"] == 2.21e9
+    assert (facts["short_percent_float"], facts["dividend_yield"], facts["trailing_eps"]) == (2.28, 2.25, -1.43)
+    assert (facts["first_trade_date"], facts["next_earnings"]) == ("2020-09-30", "2027-01-28")
+    assert "beta" not in facts
+    # A past report is not a coming one, and an empty page proves nothing about dividends.
+    assert "next_earnings" not in company_facts({"Earnings": "Nov 02 AMC"}, date(2026, 12, 25))
+    assert company_facts({}, date(2026, 12, 25)) == {}
+
+
+def test_missing_short_reading_does_not_block_the_week(tmp_path: Path) -> None:
+    cache = SQLiteCache(tmp_path / "x.sqlite3")
+    for percent in (None, 12.5, 14.0):
+        cache.save_short_snapshot("TEST", "2026-W52", percent, None, "2026-12-25")
+    assert [item["short_percent_float"] for item in cache.get_short_snapshots("TEST")] == [12.5]
 
 
 def test_news_search_keeps_only_headlines_about_the_stock(monkeypatch: pytest.MonkeyPatch) -> None:

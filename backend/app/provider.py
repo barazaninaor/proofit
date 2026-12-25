@@ -227,13 +227,14 @@ class YFinanceProvider:
 
         now = datetime.now(NEW_YORK)
         week = now.strftime("%G-W%V")
-        self.cache.save_short_snapshot(
-            symbol,
-            week,
-            short_pct,
-            shares_short,
-            now.isoformat(timespec="seconds"),
-        )
+        if short_pct is not None:
+            self.cache.save_short_snapshot(
+                symbol,
+                week,
+                short_pct,
+                shares_short,
+                now.isoformat(timespec="seconds"),
+            )
 
         result = {
             "symbol": symbol,

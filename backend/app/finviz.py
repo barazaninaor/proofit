@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import date, datetime
 from html.parser import HTMLParser
 from typing import Any
 from urllib.error import URLError
@@ -100,6 +101,109 @@ def parse_finviz_snapshot(html: str) -> dict[str, str]:
     return result
 
 
+class _ProfileParser(HTMLParser):
+    """Reads sector, industry and exchange from the page header, and the company description."""
+
+    LABELS = {"sec": "Sector", "industry": "Industry", "exch": "Exchange"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: dict[str, str] = {}
+        self._description: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        names = values.get("class") or ""
+        if tag == "a" and "quote-header_category" in names:
+            group = parse_qs(urlparse(values.get("href") or "").query).get("f", [""])[0].split("_")[0]
+            if group in self.LABELS and values.get("title"):
+                self.found.setdefault(self.LABELS[group], str(values["title"]))
+        elif tag == "div" and "quote_profile-bio" in names and "Description" not in self.found:
+            self._description = []
+
+    def handle_data(self, data: str) -> None:
+        if self._description is not None:
+            self._description.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "div" and self._description is not None:
+            text = " ".join("".join(self._description).split())
+            if text:
+                self.found["Description"] = text
+            self._description = None
+
+
+def parse_finviz_profile(html: str) -> dict[str, str]:
+    parser = _ProfileParser()
+    parser.feed(html)
+    return parser.found
+
+
+def _amount(value: str | None) -> float | None:
+    """Turn 501.56B, 2.28% or 5,980,502 into a number."""
+    match = re.fullmatch(r"(-?[\d,]*\.?\d+)([KMBT%]?)", (value or "").strip())
+    if match is None:
+        return None
+    scale = {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}.get(match.group(2), 1)
+    return round(float(match.group(1).replace(",", "")) * scale, 4)
+
+
+def _calendar_date(value: str | None) -> str | None:
+    try:
+        return datetime.strptime(value or "", "%b %d, %Y").date().isoformat()
+    except ValueError:
+        return None
+
+
+def _next_report(value: str | None, today: date) -> str | None:
+    """Finviz writes a report as 'Nov 02 AMC' with no year, and keeps showing a past one."""
+    match = re.match(r"[A-Z][a-z]{2} \d{2}", value or "")
+    if match is None:
+        return None
+    options = []
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            options.append(datetime.strptime(f"{match.group(0)} {year}", "%b %d %Y").date())
+        except ValueError:
+            continue
+    closest = min(options, key=lambda day: abs((day - today).days), default=None)
+    return closest.isoformat() if closest and closest >= today else None
+
+
+def company_facts(snapshot: dict[str, str], today: date) -> dict[str, Any]:
+    """Finviz statistics under the field names of the Yahoo profile. Unknown values are left out."""
+    dividend = re.search(r"\(([\d.]+)%\)", snapshot.get("Dividend TTM") or "")
+    sector = snapshot.get("Sector")
+    facts = {
+        "quote_type": "ETF" if snapshot.get("Asset Type") else "EQUITY" if snapshot.get("Market Cap") else None,
+        "exchange": snapshot.get("Exchange"),
+        "sector": "Financial Services" if sector == "Financial" else sector,
+        "industry": snapshot.get("Industry"),
+        "summary": snapshot.get("Description"),
+        "market_cap": _amount(snapshot.get("Market Cap")),
+        "shares_outstanding": _amount(snapshot.get("Shs Outstand")),
+        "float_shares": _amount(snapshot.get("Shs Float")),
+        "shares_short": _amount(snapshot.get("Short Interest")),
+        "short_percent_float": _amount(snapshot.get("Short Float")),
+        "days_to_cover": _amount(snapshot.get("Short Ratio")),
+        "trailing_pe": _amount(snapshot.get("P/E")),
+        "forward_pe": _amount(snapshot.get("Forward P/E")),
+        "trailing_eps": _amount(snapshot.get("EPS (ttm)")),
+        "beta": _amount(snapshot.get("Beta")),
+        "target_mean_price": _amount(snapshot.get("Target Price")),
+        "profit_margin_percent": _amount(snapshot.get("Profit Margin")),
+        "info_revenue_growth_percent": _amount(snapshot.get("Sales Q/Q")),
+        "institutions_percent": _amount(snapshot.get("Inst Own")),
+        "insiders_percent": _amount(snapshot.get("Insider Own")),
+        "employees": _amount(snapshot.get("Employees")),
+        # Finviz shows a dash for companies that pay nothing.
+        "dividend_yield": float(dividend.group(1)) if dividend else 0.0 if snapshot.get("Market Cap") else None,
+        "first_trade_date": _calendar_date(snapshot.get("IPO")),
+        "next_earnings": _next_report(snapshot.get("Earnings"), today),
+    }
+    return {name: value for name, value in facts.items() if value is not None}
+
+
 class FinvizProvider:
     def __init__(
         self,
@@ -135,7 +239,7 @@ class FinvizProvider:
         normalized_symbol = symbol.strip().upper()
         if not SYMBOL_PATTERN.fullmatch(normalized_symbol):
             raise FinvizProviderError("The stock symbol is invalid.")
-        cached: Any = self.cache.get(f"snapshot:finviz:v1:{normalized_symbol}")
+        cached: Any = self.cache.get(f"snapshot:finviz:v2:{normalized_symbol}")
         if isinstance(cached, dict):
             return cached
         return self._load_page(normalized_symbol)[1]
@@ -144,10 +248,12 @@ class FinvizProvider:
         """One request fills both caches."""
         html = self._fetch_html(f"https://finviz.com/stock?t={quote(symbol)}", symbol)
         peers, snapshot = parse_finviz_peer_symbols(symbol, html), parse_finviz_snapshot(html)
+        if snapshot:
+            snapshot |= parse_finviz_profile(html)
         if peers:
             self.cache.set(f"peers:finviz:v1:{symbol}", peers, self.peer_ttl_seconds)
         if snapshot:
-            self.cache.set(f"snapshot:finviz:v1:{symbol}", snapshot, self.peer_ttl_seconds)
+            self.cache.set(f"snapshot:finviz:v2:{symbol}", snapshot, self.peer_ttl_seconds)
         return peers, snapshot
 
     def _fetch_html(self, url: str, lookup: str) -> str:

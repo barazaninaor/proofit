@@ -93,7 +93,7 @@ def test_postgres_cache_creates_tables_and_uses_postgres_queries(
     assert any("CREATE TABLE IF NOT EXISTS CACHE_ENTRIES" in query for query in queries)
     assert any("CREATE TABLE IF NOT EXISTS SHORT_INTEREST_SNAPSHOTS" in query for query in queries)
     assert any("ON CONFLICT(CACHE_KEY) DO UPDATE" in query for query in queries)
-    assert any("ON CONFLICT(SYMBOL, WEEK) DO NOTHING" in query for query in queries)
+    assert any("SHORT_INTEREST_SNAPSHOTS.SHORT_PERCENT_FLOAT IS NULL" in query for query in queries)
     assert any("ON CONFLICT (TICKER) DO UPDATE" in query for query in queries)
     assert all("?" not in query for query in queries)
 

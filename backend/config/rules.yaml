@@ -220,4 +220,4 @@ headline_keywords:
   acquisition: [acquire, acquisition, merger, takeover, buyout, take private, to buy, tender offer]
   management: [ceo, cfo, chief executive, chief financial, chairman, steps down, resigns, appoints, names new, successor]
 
-exchange_names: {NMS: Nasdaq, NGM: Nasdaq, NCM: Nasdaq, NYQ: NYSE, ASE: NYSE American, PCX: NYSE Arca, BTS: Cboe}
+exchange_names: {NMS: Nasdaq, NGM: Nasdaq, NCM: Nasdaq, NYQ: NYSE, ASE: NYSE American, PCX: NYSE Arca, BTS: Cboe, NASD: Nasdaq, AMEX: NYSE American}
