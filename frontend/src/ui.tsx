@@ -15,7 +15,7 @@ export function NavBar({ page }: { page: Page }) {
   return (
     <nav className="navbar" aria-label="Main">
       <a href={href('ideas')} className="brand" onClick={close}>
-        <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" width={52} height={52} />
+        <img src={`${import.meta.env.BASE_URL}icon.svg?v=2`} alt="" width={52} height={52} />
         <span>Proofit</span>
       </a>
       <button className="nav-toggle" aria-label="Menu" aria-expanded={open} onClick={() => setOpen(!open)}>
