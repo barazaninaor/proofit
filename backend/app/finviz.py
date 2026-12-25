@@ -62,6 +62,44 @@ def parse_finviz_peer_symbols(symbol: str, html: str) -> list[str]:
     return peers
 
 
+class _SnapshotParser(HTMLParser):
+    """Reads the label/value cells of the statistics tables on a stock page."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cells: list[str] = []
+        self._depth = 0
+        self._text: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "table" and (self._depth or "snapshot" in (dict(attrs).get("class") or "")):
+            self._depth += 1
+        elif tag == "td" and self._depth:
+            self._text = []
+
+    def handle_data(self, data: str) -> None:
+        if self._text is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "td" and self._text is not None:
+            self.cells.append(" ".join("".join(self._text).split()))
+            self._text = None
+        elif tag == "table" and self._depth:
+            self._depth -= 1
+
+
+def parse_finviz_snapshot(html: str) -> dict[str, str]:
+    parser = _SnapshotParser()
+    parser.feed(html)
+    pairs = zip(parser.cells[::2], parser.cells[1::2])
+    result: dict[str, str] = {}
+    for label, value in pairs:
+        if label and value and value != "-":
+            result.setdefault(label, value)
+    return result
+
+
 class FinvizProvider:
     def __init__(
         self,
@@ -85,18 +123,32 @@ class FinvizProvider:
         ):
             return cached
 
-        html = self._fetch_html(
-            f"https://finviz.com/stock?t={quote(normalized_symbol)}",
-            normalized_symbol,
-        )
-
-        peers = parse_finviz_peer_symbols(normalized_symbol, html)
+        peers, _snapshot = self._load_page(normalized_symbol)
         if not peers:
             raise FinvizProviderError(
                 f"Finviz did not provide a peer list for {normalized_symbol}."
             )
-        self.cache.set(cache_key, peers, self.peer_ttl_seconds)
         return peers
+
+    def get_snapshot(self, symbol: str) -> dict[str, str]:
+        """Statistics table of the stock page, such as Index and Volatility."""
+        normalized_symbol = symbol.strip().upper()
+        if not SYMBOL_PATTERN.fullmatch(normalized_symbol):
+            raise FinvizProviderError("The stock symbol is invalid.")
+        cached: Any = self.cache.get(f"snapshot:finviz:v1:{normalized_symbol}")
+        if isinstance(cached, dict):
+            return cached
+        return self._load_page(normalized_symbol)[1]
+
+    def _load_page(self, symbol: str) -> tuple[list[str], dict[str, str]]:
+        """One request fills both caches."""
+        html = self._fetch_html(f"https://finviz.com/stock?t={quote(symbol)}", symbol)
+        peers, snapshot = parse_finviz_peer_symbols(symbol, html), parse_finviz_snapshot(html)
+        if peers:
+            self.cache.set(f"peers:finviz:v1:{symbol}", peers, self.peer_ttl_seconds)
+        if snapshot:
+            self.cache.set(f"snapshot:finviz:v1:{symbol}", snapshot, self.peer_ttl_seconds)
+        return peers, snapshot
 
     def _fetch_html(self, url: str, lookup: str) -> str:
         request = Request(

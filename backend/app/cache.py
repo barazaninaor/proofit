@@ -9,6 +9,15 @@ from typing import Any, Protocol
 
 import psycopg
 
+DAILY_SCREENS_TABLE = """
+CREATE TABLE IF NOT EXISTS daily_screens (
+    session_date TEXT NOT NULL,
+    screen_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (session_date, screen_id)
+)
+"""
+
 
 class CacheStore(Protocol):
     def get(self, key: str) -> Any | None: ...
@@ -32,6 +41,16 @@ class CacheStore(Protocol):
 
     def get_sp500_stocks(self) -> list[dict[str, str]]: ...
 
+    def get_short_snapshots(self, symbol: str, limit: int = 26) -> list[dict[str, Any]]: ...
+
+    def save_screen(self, session: str, screen_id: str, payload: Any) -> None: ...
+
+    def get_screens(self, sessions: list[str]) -> dict[str, dict[str, Any]]: ...
+
+    def get_screen_sessions(self, limit: int) -> list[str]: ...
+
+    def prune_screens(self, keep_sessions: int) -> None: ...
+
 
 class SQLiteCache:
     def __init__(self, path: Path) -> None:
@@ -39,6 +58,7 @@ class SQLiteCache:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection:
             with connection:
+                connection.execute(DAILY_SCREENS_TABLE)
                 connection.execute(
                     """
                     CREATE TABLE IF NOT EXISTS cache_entries (
@@ -186,6 +206,71 @@ class SQLiteCache:
             for ticker, name, sector in rows
         ]
 
+    def get_short_snapshots(self, symbol: str, limit: int = 26) -> list[dict[str, Any]]:
+        with closing(self._connect()) as connection:
+            with connection:
+                rows = connection.execute(
+                    """
+                    SELECT week, short_percent_float, shares_short
+                    FROM short_interest_snapshots WHERE symbol = ?
+                    ORDER BY week DESC LIMIT ?
+                    """,
+                    (symbol, limit),
+                ).fetchall()
+        return [
+            {"week": week, "short_percent_float": percent, "shares_short": shares}
+            for week, percent, shares in reversed(rows)
+        ]
+
+    def save_screen(self, session: str, screen_id: str, payload: Any) -> None:
+        encoded = json.dumps(payload, allow_nan=False)
+        with closing(self._connect()) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    INSERT INTO daily_screens (session_date, screen_id, payload)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (session_date, screen_id) DO UPDATE SET payload = excluded.payload
+                    """,
+                    (session, screen_id, encoded),
+                )
+
+    def get_screens(self, sessions: list[str]) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {session: {} for session in sessions}
+        if not sessions:
+            return result
+        marks = ", ".join(["?"] * len(sessions))
+        with closing(self._connect()) as connection:
+            with connection:
+                rows = connection.execute(
+                    f"SELECT session_date, screen_id, payload FROM daily_screens WHERE session_date IN ({marks})",
+                    tuple(sessions),
+                ).fetchall()
+        for session, screen_id, payload in rows:
+            result[session][screen_id] = json.loads(payload)
+        return result
+
+    def get_screen_sessions(self, limit: int) -> list[str]:
+        """Sessions whose scan finished, newest first."""
+        with closing(self._connect()) as connection:
+            with connection:
+                rows = connection.execute(
+                    """
+                    SELECT session_date FROM daily_screens WHERE screen_id = '_summary'
+                    ORDER BY session_date DESC LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def prune_screens(self, keep_sessions: int) -> None:
+        kept = self.get_screen_sessions(keep_sessions)
+        if len(kept) < keep_sessions:
+            return
+        with closing(self._connect()) as connection:
+            with connection:
+                connection.execute("DELETE FROM daily_screens WHERE session_date < ?", (kept[-1],))
+
 
 class PostgresCache:
     def __init__(self, database_url: str) -> None:
@@ -196,6 +281,7 @@ class PostgresCache:
             normalized_url = "postgresql://" + normalized_url[len("postgres://") :]
         self.database_url = normalized_url
         with self._connect() as connection:
+            connection.execute(DAILY_SCREENS_TABLE)
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS cache_entries (
@@ -349,3 +435,63 @@ class PostgresCache:
             {"ticker": str(ticker), "company_name": str(name), "sector": str(sector)}
             for ticker, name, sector in rows
         ]
+
+    def get_short_snapshots(self, symbol: str, limit: int = 26) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT week, short_percent_float, shares_short
+                FROM short_interest_snapshots WHERE symbol = %s
+                ORDER BY week DESC LIMIT %s
+                """,
+                (symbol, limit),
+            ).fetchall()
+        return [
+            {"week": week, "short_percent_float": percent, "shares_short": shares}
+            for week, percent, shares in reversed(rows)
+        ]
+
+    def save_screen(self, session: str, screen_id: str, payload: Any) -> None:
+        encoded = json.dumps(payload, allow_nan=False)
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO daily_screens (session_date, screen_id, payload)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (session_date, screen_id) DO UPDATE SET payload = excluded.payload
+                """,
+                (session, screen_id, encoded),
+            )
+
+    def get_screens(self, sessions: list[str]) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {session: {} for session in sessions}
+        if not sessions:
+            return result
+        marks = ", ".join(["%s"] * len(sessions))
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT session_date, screen_id, payload FROM daily_screens WHERE session_date IN ({marks})",
+                tuple(sessions),
+            ).fetchall()
+        for session, screen_id, payload in rows:
+            result[session][screen_id] = json.loads(payload)
+        return result
+
+    def get_screen_sessions(self, limit: int) -> list[str]:
+        """Sessions whose scan finished, newest first."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT session_date FROM daily_screens WHERE screen_id = '_summary'
+                ORDER BY session_date DESC LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def prune_screens(self, keep_sessions: int) -> None:
+        kept = self.get_screen_sessions(keep_sessions)
+        if len(kept) < keep_sessions:
+            return
+        with self._connect() as connection:
+            connection.execute("DELETE FROM daily_screens WHERE session_date < %s", (kept[-1],))

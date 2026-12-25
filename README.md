@@ -1,8 +1,32 @@
 # Proofit
 
 Personal English (LTR) swing-stock research app built from the supplied course
-document and stock-selection spreadsheet. It provides a watchlist/movers view,
-a stock analysis card, and a course-criteria screener.
+document and stock-selection spreadsheet. The design follows Analystick.
+
+- **Ideas**: 13 course screens check the US market after every close and build
+  watchlists. Every match lists the course factors behind it.
+- **Watchlists**: your own list, plus lists by course theme (short, low float,
+  reverse split, IPO, buzz, bio) and sector, filled from the daily screens.
+- **Stock page**: the course spreadsheet as a filled table, setups, charts, a
+  trade plan with risk and reward, competitors, and optional AI analysis.
+- **Movers** (S&P 500) and **Prospect** (long-term value).
+
+It is an analysis tool, not investment advice.
+
+## Daily scan
+
+`backend/app/scanner.py` runs once for every completed US session. The server
+checks every 15 minutes, and opening the site also starts a scan that is due.
+It reads quotes for about 3,200 stocks, then candles for the 1,300 most
+relevant, and applies the rules of `backend/app/setups.py`. It takes about four
+minutes locally. Nothing is scanned while the market is open. Results are kept
+for 90 sessions in the `daily_screens` table.
+
+The `Daily market scan` GitHub workflow wakes the Render server after the
+close, so the lists are ready even when nobody opened the site.
+
+Thresholds are in `backend/config/rules.yaml`. Values marked `PROPOSED` do not
+come from the course and should be reviewed.
 
 ## Run locally (Windows)
 
@@ -100,11 +124,8 @@ To confirm which Yahoo Finance fields are actually returned, run
   completed weekly candles; weekly is the default view.
 - The chart follows the course's SMA preference, displays volume bars, relative
   volume, ATR, support/resistance, and prior-session pivots. EMA is not used for
-  swing analysis per the course. VWAP and Fibonacci are shown as unavailable
-  unless their required transaction-level data or verified anchors are present.
+  swing analysis per the course.
 - Course-derived thresholds are in `backend/config/rules.yaml`. Fields that
   cannot be verified are returned as `null` and shown as unavailable.
-- The Watchlists page includes your personal list, course-symbol industry
-  views, and high-short-interest/low-float filters using course thresholds.
 - Screen results are filter matches, not a score, probability, or trade signal.
-  Manual planning notes are saved in the current browser's local storage.
+  The trade plan is saved in the current browser's local storage.

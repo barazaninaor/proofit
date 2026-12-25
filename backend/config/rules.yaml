@@ -116,3 +116,107 @@ cache:
   financials_seconds: 21600
   financials_fallback_seconds: 900
   benchmark_history_seconds: 86400
+
+# ---------------------------------------------------------------------------
+# Course technique settings. Values marked PROPOSED are not stated in the
+# course; they turn a verbal rule into a number and can be changed here.
+# ---------------------------------------------------------------------------
+technicals:
+  year_sessions: 252
+  minimum_year_sessions: 200        # PROPOSED: history needed before "52-week high" is used
+  swing_window: 5                   # PROPOSED: bars on each side of a swing point
+  level_lookback_sessions: 504      # PROPOSED
+  level_tolerance_percent: 2        # PROPOSED: swing points this close form one zone
+  gap_min_percent: 3                # course: gaps of 1-3% are not interesting
+  gap_lookback_sessions: 252        # PROPOSED
+  gap_strong_volume: 2              # PROPOSED
+  runaway_gap_percent: 10           # PROPOSED: violent gap in a speculative stock
+  climax_advance_percent: 50        # PROPOSED: one-month advance before an exhaustion gap
+  close_near_high: 0.67             # PROPOSED: close in the top third of the candle
+  doji_body_ratio: 0.1              # PROPOSED
+  full_body_ratio: 0.7              # PROPOSED
+  hammer_wick_ratio: 2              # PROPOSED: wick at least twice the body
+  consolidation_width_percent: 10   # PROPOSED: body range of a sideways stretch
+  consolidation_min_sessions: 5     # course example: a 5-day consolidation is short
+  consolidation_max_sessions: 90    # PROPOSED
+  cross_lookback_sessions: 10       # PROPOSED
+  tracks_lookback_sessions: 20      # PROPOSED: SMA50/200 "railway tracks" comparison
+  fibonacci_extensions: [1.272, 1.618]  # PROPOSED: targets when no resistance is left
+  fibonacci_trend_break: 0.5        # course: beyond 50% the trend is cancelled
+
+identity:
+  speculative_factors_min: 3        # PROPOSED
+  extreme_factors_min: 5            # PROPOSED
+  high_volatility_percent: 6        # PROPOSED: average daily range over a month
+  ipo_days: 365                     # course: listed for less than a year
+  lockup_days: 180                  # course
+  lockup_window_days: 21            # PROPOSED
+  reverse_split_days: 60            # course: up to one or two months after the split
+  many_gaps_per_year: 12            # PROPOSED
+  risky_industries: [Biotechnology, Drug Manufacturers - Specialty & Generic]
+
+classification:
+  growth_revenue_percent: 20        # course
+  value_pe_max: 25                  # course: S&P average P/E 20-25
+  high_pe: 40                       # PROPOSED
+  defensive_beta_max: 0.8           # PROPOSED: course says "below 1"
+
+position_limits:
+  single_position_percent: 20       # course
+  below_mega_cap_reduction: 5       # course
+  growth_or_ipo_reduction: 5        # course
+  extreme_percent: 5                # course
+  minimum_risk_reward: 1            # course
+  minimum_target_percent: 10        # course: double-digit target or no trade
+  stop_buffer_atr: 0.25             # PROPOSED: stop sits this far below the level
+
+screens:
+  enabled: true
+  exchanges: [NMS, NYQ, NGM, NCM, ASE]
+  minimum_price: 1                  # PROPOSED: the spreadsheet accepts stocks below $10
+  minimum_market_cap: 50000000      # PROPOSED
+  signal_lookback_sessions: 3       # PROPOSED: includes the course's "secondary day"
+  matches_per_screen: 25
+  history_period: 2y
+  history_batch_size: 50
+  pause_seconds: 1                  # between batches, so Yahoo does not block the server
+  rate_limit_pause_seconds: 45
+  minimum_candles_share: 0.8        # fewer candles than this and the scan counts as failed
+  maximum_candidates: 1300
+  keep_sessions: 90
+  streak_sessions: 6                # how far back "sessions on this list" looks
+  minimum_refresh_minutes: 30
+  info_cache_seconds: 172800
+  breakout_volume: 1.5              # PROPOSED: "volume rises clearly"
+  breakout_min_base_sessions: 10    # PROPOSED
+  strong_base_sessions: 40          # PROPOSED
+  flag_pole_percent: 15             # PROPOSED
+  flag_near_high_percent: 8         # PROPOSED
+  flag_min_sessions: 8              # PROPOSED: the course calls 5 days short
+  flag_max_sessions: 40             # PROPOSED: a longer rest is a channel, not a flag
+  flag_minimum_daily_range: 1       # PROPOSED: a price fixed by a buyout offer hardly moves
+  pullback_tolerance_percent: 1.5   # PROPOSED
+  unusual_volume: 3                 # course: volume 2-5 times the average
+  unusual_move_percent: 5           # PROPOSED
+  short_percent_min: 10             # course
+  short_percent_preferred: 20       # course
+  days_to_cover_high: 5             # PROPOSED
+  squeeze_near_high_percent: 12     # PROPOSED
+  covering_near_low_percent: 35     # PROPOSED
+  low_float_shares: 20000000        # course: 10-20 million
+  earnings_days: 14                 # PROPOSED
+  earnings_near_high_percent: 10    # PROPOSED
+  growth_minimum_market_cap: 2000000000  # PROPOSED
+
+# Funds of the investors named in the course (lesson 2).
+gurus:
+  - {name: David Tepper, fund: Appaloosa}
+  - {name: Carl Icahn, fund: Icahn}
+  - {name: Bill Ackman, fund: Pershing Square}
+  - {name: Ray Dalio, fund: Bridgewater}
+
+headline_keywords:
+  acquisition: [acquire, acquisition, merger, takeover, buyout, take private, to buy, tender offer]
+  management: [ceo, cfo, chief executive, chief financial, chairman, steps down, resigns, appoints, names new, successor]
+
+exchange_names: {NMS: Nasdaq, NGM: Nasdaq, NCM: Nasdaq, NYQ: NYSE, ASE: NYSE American, PCX: NYSE Arca, BTS: Cboe}

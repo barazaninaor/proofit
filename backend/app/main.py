@@ -14,9 +14,11 @@ import yaml
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
 from .cache import CacheStore, PostgresCache, SQLiteCache
+from .course_card import build_course_card
 from .finviz import FinvizProvider, FinvizProviderError
 from .gemini_analysis import (
     CourseMaterialError,
@@ -25,10 +27,12 @@ from .gemini_analysis import (
     gemini_configuration,
     generate_stock_analysis,
 )
+from .market_data import MarketDataSource
 from .prospect import build_prospect
 from .provider import DataProviderError, YFinanceProvider
 from .roic import ROICProvider, ROICProviderError, ROICTickerNotFound
-from .rules import analyze_stock, complete_weekly_candles, matches_screener
+from .rules import analyze_stock, complete_weekly_candles, matches_screener, peer_comparison
+from .scanner import DailyScanner, ideas_response
 from .universe import sync_sp500_if_due
 
 LOGGER = logging.getLogger(__name__)
@@ -61,7 +65,23 @@ roic_provider = ROICProvider(
     cache,
     cache_ttl_seconds=int(CONFIG["cache"]["prospect_seconds"]),
 )
+scanner = DailyScanner(
+    cache,
+    MarketDataSource(cache, CONFIG["screens"], CONFIG["criteria"]["average_volume_3m_min"]),
+    CONFIG,
+)
 market_scan_lock = Lock()
+SCAN_CHECK_SECONDS = 15 * 60
+
+
+async def _daily_scan_loop() -> None:
+    """Looks for a newly completed session and scans it once."""
+    while True:
+        try:
+            await asyncio.to_thread(scanner.start_if_due)
+        except Exception:
+            LOGGER.exception("The daily scan check failed.")
+        await asyncio.sleep(SCAN_CHECK_SECONDS)
 
 
 async def _sp500_sync_loop() -> None:
@@ -89,15 +109,15 @@ async def lifespan(_app: FastAPI):
         )
     except Exception:
         LOGGER.exception("Startup S&P 500 constituent sync failed.")
-    sync_task = asyncio.create_task(_sp500_sync_loop())
+    tasks = [asyncio.create_task(_sp500_sync_loop())]
+    if CONFIG["screens"]["enabled"]:
+        tasks.append(asyncio.create_task(_daily_scan_loop()))
     try:
         yield
     finally:
-        sync_task.cancel()
-        try:
-            await sync_task
-        except asyncio.CancelledError:
-            pass
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         roic_provider.close()
 
 
@@ -122,6 +142,7 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=2000)
 
 
 class ScreenerFilters(BaseModel):
@@ -166,15 +187,45 @@ def _stock_report(symbol: str, include_analysis_data: bool = False) -> dict[str,
         raw.update(fundamentals)
         raw.setdefault("warnings", []).extend(fundamentals["fundamental_warnings"])
     report = analyze_stock(raw, CONFIG)
+    report["weekly_history"] = complete_weekly_candles(raw["history"])
+    if include_analysis_data:
+        report["course_card"] = build_course_card(
+            report, report["weekly_history"], CONFIG, _card_extras(report)
+        )
     for field in (
         "benchmark_histories",
         "quarterly_financials",
         "earnings_dates",
         "fundamental_warnings",
+        "annual_financials",
+        "institutional_holders",
+        "splits",
     ):
         report.pop(field, None)
-    report["weekly_history"] = complete_weekly_candles(raw["history"])
     return report
+
+
+def _card_extras(report: dict[str, Any]) -> dict[str, Any]:
+    """Data outside Yahoo's stock profile. Every part is optional."""
+    symbol = report["symbol"]
+    extras: dict[str, Any] = {}
+    try:
+        extras["finviz"] = finviz_provider.get_snapshot(symbol)
+        peers = finviz_provider.get_peers(symbol)
+        extras["peers"] = {"symbols": peers}
+        histories = provider.get_benchmark_histories(
+            peers, period=str(CONFIG["analysis"]["correlation_period"])
+        )
+        extras["peers"] |= peer_comparison(
+            report["history"], histories, int(CONFIG["analysis"]["correlation_minimum_sessions"])
+        )
+    except (FinvizProviderError, DataProviderError) as error:
+        LOGGER.warning("Some comparison data for %s is unavailable: %s", symbol, error)
+    members = {stock["ticker"] for stock in cache.get_sp500_stocks()}
+    extras["in_sp500"] = symbol in members if members else None
+    extras["short_snapshots"] = cache.get_short_snapshots(symbol)
+    extras["exchange_name"] = CONFIG["exchange_names"].get(report.get("exchange"))
+    return extras
 
 
 def _reports(symbols: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
@@ -463,3 +514,19 @@ def screener(request: ScreenerRequest) -> dict[str, Any]:
         "matches": [_compact_report(item) for item in matches],
         "errors": errors,
     }
+
+
+@app.get("/api/ideas")
+def ideas() -> dict[str, Any]:
+    """Watchlists built from the last completed session. Opening the page also starts a due scan."""
+    if CONFIG["screens"]["enabled"]:
+        try:
+            scanner.start_if_due()
+        except Exception as error:
+            LOGGER.warning("The scan check failed: %s", error)
+    return ideas_response(cache, scanner)
+
+
+@app.get("/api/ideas/status")
+def ideas_status() -> dict[str, Any]:
+    return scanner.state
