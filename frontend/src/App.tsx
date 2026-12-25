@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { IdeasPage, type Shared } from './IdeasPage'
-import { isStringList, readStored, request, store } from './lib'
+import { isLoggedIn, isStringList, onLoginChange, readStored, request, store } from './lib'
+import { Login } from './Login'
 import { MoversPage } from './MoversPage'
 import { ProspectPage } from './Prospect'
 import { StockPage } from './StockPage'
@@ -23,6 +24,19 @@ function readRoute(): { page: Page; symbol: string } {
 }
 
 export default function App() {
+  const loggedIn = useSyncExternalStore(onLoginChange, isLoggedIn)
+  useEffect(() => { if (!loggedIn) document.title = 'Log In | Proofit' }, [loggedIn])
+  if (loggedIn) return <Site />
+  return (
+    <>
+      <NavBar />
+      <main><Login /></main>
+      <Footer />
+    </>
+  )
+}
+
+function Site() {
   const [{ page, symbol }, setRoute] = useState(readRoute)
   const [watchlist, setWatchlist] = useState<string[] | null>(() => readStored<string[] | null>(WATCHLIST, null, isStringList))
   const [ideas, setIdeas] = useState<Ideas | null>(null)

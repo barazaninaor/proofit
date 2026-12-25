@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { request, titleCase } from './lib'
+import { logOut, request, titleCase } from './lib'
 import type { SymbolMatch } from './types'
 
 export type Go = (page: Page, symbol?: string) => void
@@ -9,7 +9,7 @@ export const href = (page: Page, symbol?: string) => `#${page}${symbol ? `?symbo
 
 const LINKS: [Page, string][] = [['ideas', 'Ideas'], ['watchlists', 'Watchlists'], ['movers', 'Movers'], ['prospect', 'Prospect']]
 
-export function NavBar({ page }: { page: Page }) {
+export function NavBar({ page }: { page?: Page }) {
   const [open, setOpen] = useState(false)
   const close = () => setOpen(false)
   return (
@@ -18,14 +18,15 @@ export function NavBar({ page }: { page: Page }) {
         <img src={`${import.meta.env.BASE_URL}icon.svg?v=2`} alt="" width={52} height={52} />
         <span>Proofit</span>
       </a>
-      <button className="nav-toggle" aria-label="Menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {page && <button className="nav-toggle" aria-label="Menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span /><span /><span />
-      </button>
-      <div className={`nav-links ${open ? 'open' : ''}`}>
+      </button>}
+      {page && <div className={`nav-links ${open ? 'open' : ''}`}>
         {LINKS.map(([id, name]) => (
           <a key={id} href={href(id)} className={page === id ? 'active' : ''} aria-current={page === id ? 'page' : undefined} onClick={close}>{name}</a>
         ))}
-      </div>
+        <button onClick={logOut}>Log Out</button>
+      </div>}
     </nav>
   )
 }

@@ -1,17 +1,47 @@
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000'
 
+const TOKEN = 'proofit-token'
+const LOGIN_EVENT = 'proofit-login'
+
+export const isLoggedIn = () => Boolean(localStorage.getItem(TOKEN))
+
+function saveToken(token: string | null) {
+  if (token) localStorage.setItem(TOKEN, token)
+  else localStorage.removeItem(TOKEN)
+  window.dispatchEvent(new Event(LOGIN_EVENT))
+}
+
+/** Reports a login or logout, also one in another tab. */
+export function onLoginChange(listener: () => void) {
+  window.addEventListener(LOGIN_EVENT, listener)
+  window.addEventListener('storage', listener)
+  return () => { window.removeEventListener(LOGIN_EVENT, listener); window.removeEventListener('storage', listener) }
+}
+
+export async function logIn(username: string, password: string) {
+  const { token } = await request<{ token: string }>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) })
+  saveToken(token)
+}
+
+export function logOut() {
+  request('/auth/logout', { method: 'POST' }).catch(() => {}) // The token also expires on the server.
+  saveToken(null)
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (import.meta.env.VITE_STATIC_PREVIEW === 'true') {
     throw new Error('This preview has no data server.')
   }
+  const token = localStorage.getItem(TOKEN)
   let response: Response
   try {
-    response = await fetch(`${API_URL}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
+    response = await fetch(`${API_URL}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init?.headers } })
   } catch (error) {
     if ((error as Error).name === 'AbortError') throw error
     throw new Error('The data server did not answer. It may be waking up, so try again in a minute.', { cause: error })
   }
   if (!response.ok) {
+    if (response.status === 401 && token && token === localStorage.getItem(TOKEN)) saveToken(null)
     const body = (await response.json().catch(() => null)) as { detail?: unknown } | null
     throw new Error(typeof body?.detail === 'string' ? body.detail : `Server error (${response.status})`)
   }

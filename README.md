@@ -52,6 +52,20 @@ npm.cmd run dev
 Open the Vite URL (normally `http://localhost:5173`). The API is available at
 `http://127.0.0.1:8000`; its OpenAPI page is at `http://127.0.0.1:8000/docs`.
 
+## Login
+
+Every API path except the health check, the scan state and the login needs a
+login. Users are in the `users` table of the database, with a bcrypt hash and
+never the password itself. A login lasts 12 hours. To add a user or change a
+password, run this from the project root. It uses `DATABASE_URL` from `.env`:
+
+```powershell
+backend\.venv\Scripts\python backend\scripts\set_login.py <email>
+```
+
+The API started from `.claude/launch.json` uses the local SQLite database, which
+has its own users: set `$env:DATABASE_URL = ''` first to add one there.
+
 ## Render API with Neon
 
 Configure the Render web service to use Python 3.11, build with

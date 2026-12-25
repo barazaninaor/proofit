@@ -12,11 +12,12 @@ from typing import Any
 
 import yaml
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
+from .auth import Auth, bearer_token, client_address
 from .cache import CacheStore, PostgresCache, SQLiteCache
 from .course_card import build_course_card
 from .finviz import FinvizProvider, FinvizProviderError, company_facts
@@ -49,6 +50,7 @@ cache: CacheStore = (
     if database_url
     else SQLiteCache(ROOT / "backend" / "data" / "market_cache.sqlite3")
 )
+auth = Auth(cache)
 provider = YFinanceProvider(
     cache,
     stock_ttl=int(CONFIG["cache"]["stock_seconds"]),
@@ -133,6 +135,7 @@ app = FastAPI(
     title="Proofit Stock Screener API",
     version="0.1.0",
     lifespan=lifespan,
+    dependencies=[Depends(auth.require_user)],
 )
 cors_origins = [
     "http://localhost:5173",
@@ -291,6 +294,22 @@ def _compact_report(report: dict[str, Any]) -> dict[str, Any]:
         "history": report["history"][-60:],
         "weekly_history": report["weekly_history"][-52:],
     }
+
+
+class Credentials(BaseModel):
+    username: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/auth/login")
+def log_in(body: Credentials, request: Request) -> dict[str, str]:
+    return {"token": auth.login(client_address(request), body.username, body.password)}
+
+
+@app.post("/auth/logout")
+def log_out(request: Request) -> dict[str, str]:
+    auth.logout(bearer_token(request))
+    return {"status": "ok"}
 
 
 @app.get("/api/health")
