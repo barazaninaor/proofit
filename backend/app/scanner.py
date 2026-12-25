@@ -17,6 +17,7 @@ from urllib.parse import quote
 from .cache import CacheStore
 from .identity import identity
 from .market_data import MarketDataSource, market_is_open
+from .screener import add_candles, add_details, home_picks, quote_row, save_table
 from .setups import SCREENS, detect_setups
 from .technicals import average_range_percent, bars_from_history, percent_change, relative_volume, rounded
 
@@ -81,7 +82,7 @@ class DailyScanner:
         """Kept in memory, because the lists change only when a scan finishes."""
         key = (tuple(sessions), self._state["finished_at"])
         if self._lists is None or self._lists[0] != key:
-            self._lists = (key, _build_lists(self.cache, sessions))
+            self._lists = (key, _build_lists(self.cache, sessions, self.config))
         return self._lists[1]
 
     @property
@@ -133,6 +134,7 @@ class DailyScanner:
         universe = self.source.universe()
         self._progress("Reading short interest and growth", 12)
         shorted = self.source.symbols_where("short_percentage_of_float.value", rules["short_percent_min"])
+        very_shorted = self.source.symbols_where("short_percentage_of_float.value", rules["short_percent_preferred"])
         growing = self.source.symbols_where("quarterlyrevenuegrowth.quarterly", self.config["classification"]["growth_revenue_percent"])
         today = date.fromisoformat(session)
         ranked = sorted(
@@ -141,6 +143,11 @@ class DailyScanner:
         )
         eligible = [symbol for score, symbol in ranked if score]
         candidates = eligible[:rules["maximum_candidates"]]
+
+        table = {symbol: quote_row(stock, session) for symbol, stock in universe.items()}
+        for symbol, line in table.items():
+            line["short_at_least"] = rules["short_percent_preferred"] if symbol in very_shorted else rules["short_percent_min"] if symbol in shorted else None
+            line["growing"] = symbol in growing
 
         details: dict[str, dict[str, Any]] = {}
         matches: dict[str, list[dict[str, Any]]] = {screen.id: [] for screen in SCREENS}
@@ -152,6 +159,7 @@ class DailyScanner:
             self._progress(f"Reading candles: {read} of {len(candidates)}", 15 + 55 * read / max(1, len(candidates)))
             if len(bars) < 2 or bars.dates[-1] != session:
                 continue
+            add_candles(table[symbol], bars, self.config["indicators"]["average_volume_period"])
             # First pass: assume the best for facts that need one more request per stock.
             optimistic = self._facts(universe[symbol], {}, splits, bars) | {
                 "short_percent_float": 100.0 if symbol in shorted else None,
@@ -174,13 +182,16 @@ class DailyScanner:
             facts = self._facts(universe[symbol], details[symbol], splits, bars)
             profile = identity(facts, self.config)
             facts["speculative"] = profile["speculative"]
+            add_details(table[symbol], facts)
             for setup in detect_setups(bars, facts, self.config):
+                table[symbol]["setups"].append([setup["id"], setup["sessions_ago"]])
                 matches[setup["id"]].append(self._row(facts, profile, setup, bars))
 
         for screen_id, rows in matches.items():
             rows.sort(key=lambda row: (-row["score"], row["sessions_ago"], -(row["relative_volume"] or 0)))
             counted = len(rows)
             self.cache.save_screen(session, screen_id, {"count": counted, "matches": rows[:rules["matches_per_screen"]]})
+        save_table(self.cache, session, list(table.values()), read)
         volumes = [s["volume"] / s["average_volume"] for s in universe.values() if s["volume"] is not None and s["average_volume"]]
         summary = {
             "session": session,
@@ -247,10 +258,10 @@ def ideas_response(cache: CacheStore, scanner: DailyScanner) -> dict[str, Any]:
     return {**saved, "scan": scanner.state, "market_open": market_is_open()}
 
 
-def _build_lists(cache: CacheStore, sessions: list[str]) -> dict[str, Any]:
+def _build_lists(cache: CacheStore, sessions: list[str], config: dict[str, Any]) -> dict[str, Any]:
     screens = screen_catalog()
     if not sessions:
-        return {"session": None, "summary": None, "screens": [{**screen, "count": 0, "matches": []} for screen in screens]}
+        return {"session": None, "summary": None, "screens": [{**screen, "count": 0, "matches": []} for screen in screens], "picks": []}
     stored = cache.get_screens(sessions)
     latest = stored[sessions[0]]
     for screen in screens:
@@ -261,4 +272,4 @@ def _build_lists(cache: CacheStore, sessions: list[str]) -> dict[str, Any]:
             # On the very first scan everything would be new, which says nothing.
             row["is_new"] = row["sessions_on_list"] == 1 and len(sessions) > 1
         screen.update(saved)
-    return {"session": sessions[0], "summary": latest.get("_summary"), "screens": screens}
+    return {"session": sessions[0], "summary": latest.get("_summary"), "screens": screens, "picks": home_picks(screens, config)}

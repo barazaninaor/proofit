@@ -59,14 +59,8 @@ reference_watchlist:
   - QNT
   - ARXS
 
-market_movers:
-  universe_filter: idx_sp500
-  universe_label: S&P 500
-  minimum_constituents: 450
-  history_period: 6mo
-  history_batch_size: 50
-  min_daily_move_percent: 5
-  min_relative_volume: 1.0
+sp500:
+  minimum_constituents: 450         # fewer than this and the saved list is not replaced
 
 market_benchmarks:
   market: SPY
@@ -99,7 +93,6 @@ portfolio_risk:
 cache:
   stock_seconds: 900
   peer_seconds: 86400
-  market_scan_seconds: 900
   symbols_seconds: 86400
   fallback_symbols_seconds: 300
   financials_seconds: 21600
@@ -218,6 +211,94 @@ screens:
   halved_support_touches: 2         # PROPOSED: "proven" support
   earnings_near_high_percent: 10    # PROPOSED
   growth_minimum_market_cap: 2000000000  # PROPOSED
+
+# Presets of the Screener page: momentum by volume and by gaps. A filter is
+# [least, most]; null means no limit. "setup" and "setup_day" use the course screens.
+# Without a note, the numbers of a preset are PROPOSED: the course gives the idea in words.
+screener:
+  presets:
+    - id: gap-up-volume
+      title: Gap Up on Volume
+      group: Momentum by Gaps
+      lesson: Lessons 12 and 19
+      text: A gap up of 3% or more that stayed open, on twice the usual volume, with a close in the top third of the day. The course calls it Gap and Go.
+      filters: {gap: [3, null], gap_open: true, relative_volume: [2, null], close_position: [0.67, null]}   # gap 3%: course
+    - id: gap-at-high
+      title: Gap to a New High
+      group: Momentum by Gaps
+      lesson: Lesson 19
+      text: A gap up of 3% or more that reached a new 52-week high. The course gives a gap at the all-time high the best grade, because no old resistance is left above it.
+      filters: {gap: [3, null], gap_open: true, new_high: true, relative_volume: [1.5, null]}
+    - id: gap-beaten-down
+      title: Gap Up in a Beaten-Down Stock
+      group: Momentum by Gaps
+      lesson: Lesson 12
+      text: A stock 40% or more below its high that gapped up on volume. A gap against the trend can start a reversal, and it needs more care.
+      filters: {gap: [3, null], gap_open: true, relative_volume: [2, null], below_high: [40, null]}
+    - id: gap-down
+      title: Gap Down on Volume
+      group: Momentum by Gaps
+      lesson: Lessons 12 and 19
+      text: A gap down of 3% or more that stayed open, on 1.5 times the usual volume. It warns holders. The course prefers long trades.
+      filters: {gap: [null, -3], gap_open: true, relative_volume: [1.5, null]}
+    - id: volume-up
+      title: Unusual Volume and a Strong Day
+      group: Momentum by Volume
+      lesson: Lessons 1, 3 and 12
+      text: Up 5% or more on 3 times the usual volume. Volume and price are the two things a large player cannot hide.
+      filters: {change: [5, null], relative_volume: [3, null]}   # volume 2-5 times: course
+    - id: high-on-volume
+      title: New High on Volume
+      group: Momentum by Volume
+      lesson: Lessons 3 and 4
+      text: Reached a new 52-week high on 1.5 times the usual volume and closed in the upper half of the day.
+      filters: {new_high: true, relative_volume: [1.5, null], close_position: [0.5, null], change: [0, null]}
+    - id: second-day
+      title: Second Day After a Big Move
+      group: Momentum by Volume
+      lesson: Lesson 12
+      text: Moved 5% or more on 3 times the usual volume one or two sessions ago, and is still above its 50-day average. The course calls it the secondary day.
+      filters: {setup: unusual-volume, setup_day: [1, 2], from_sma50: [0, null]}
+    - id: quiet-buying
+      title: Volume Without a Price Move
+      group: Momentum by Volume
+      lesson: Lesson 4
+      text: Twice the usual volume with a change of 1% or less. High volume without a real move can come from large investors who collect shares before a breakout.
+      filters: {relative_volume: [2, null], change: [-1, 1]}
+    - id: low-float-volume
+      title: Low Float on Volume
+      group: Momentum by Volume
+      lesson: Lessons 1 and 13
+      text: Float of 20M shares or less, up 5% or more on twice the usual volume. Extreme risk, up to 5% of the portfolio.
+      filters: {float: [null, 20000000], change: [5, null], relative_volume: [2, null]}   # float: course
+    - id: shorts-on-volume
+      title: Heavily Shorted on Volume
+      group: Momentum by Volume
+      lesson: Lessons 8 and 9
+      text: Short interest of 10% of float or more, up 3% or more on 1.5 times the usual volume. Short sellers who must buy can speed the move up.
+      filters: {short: [10, null], change: [3, null], relative_volume: [1.5, null]}   # short 10%: course
+
+# The Home page picks stocks from the course screens. All numbers here are PROPOSED.
+home:
+  picks_per_group: 6
+  maximum_fall_percent: 5           # a stock that fell this much today is not shown as momentum
+  groups:
+    - id: momentum
+      title: Moving Now on Volume
+      text: Gaps, breakouts and unusual volume in the last three sessions.
+      screens: [gap, breakout, unusual-volume, low-float]
+    - id: ready
+      title: Getting Ready
+      text: A trend at rest, before the next move. Wait for a close above the key price.
+      screens: [flag, pullback, golden-cross]
+    - id: shorts
+      title: Pressure on Short Sellers
+      text: Many shares sold short while the price rises.
+      screens: [squeeze, covering]
+    - id: new
+      title: New Listings
+      text: Listed in the last year. The course enters above the first-day high.
+      screens: [ipo]
 
 # Funds of the investors named in the course (lesson 2).
 gurus:

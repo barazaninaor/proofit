@@ -7,12 +7,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Lock
 from typing import Any
 
 import yaml
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
@@ -29,10 +28,12 @@ from .gemini_analysis import (
     gemini_configuration,
     generate_stock_analysis,
 )
+from .knowledge import Knowledge
 from .market_data import MarketDataSource
 from .provider import NEW_YORK, DataProviderError, YFinanceProvider
-from .rules import analyze_stock, complete_weekly_candles, matches_screener, peer_comparison
+from .rules import analyze_stock, complete_weekly_candles, peer_comparison
 from .scanner import DailyScanner, ideas_response
+from .screener import screener_response
 from .universe import sync_sp500_if_due
 from .user_data import UserData
 
@@ -51,6 +52,7 @@ cache: CacheStore = (
 )
 auth = Auth(cache)
 user_data = UserData(auth)
+knowledge = Knowledge(auth)
 provider = YFinanceProvider(
     cache,
     stock_ttl=int(CONFIG["cache"]["stock_seconds"]),
@@ -76,7 +78,6 @@ scanner = DailyScanner(
     MarketDataSource(cache, CONFIG["screens"], CONFIG["criteria"]["average_volume_3m_min"]),
     CONFIG,
 )
-market_scan_lock = Lock()
 SCAN_CHECK_SECONDS = 15 * 60
 
 
@@ -96,7 +97,7 @@ async def _sp500_sync_loop() -> None:
             await asyncio.to_thread(
                 sync_sp500_if_due,
                 cache,
-                int(CONFIG["market_movers"]["minimum_constituents"]),
+                int(CONFIG["sp500"]["minimum_constituents"]),
             )
             retry_delay = 24 * 60 * 60
         except Exception:
@@ -111,7 +112,7 @@ async def lifespan(_app: FastAPI):
         await asyncio.to_thread(
             sync_sp500_if_due,
             cache,
-            int(CONFIG["market_movers"]["minimum_constituents"]),
+            int(CONFIG["sp500"]["minimum_constituents"]),
         )
     except Exception:
         LOGGER.exception("Startup S&P 500 constituent sync failed.")
@@ -150,21 +151,6 @@ app.add_middleware(
 )
 app.add_middleware(GZipMiddleware, minimum_size=2000)
 
-
-class ScreenerFilters(BaseModel):
-    price_mode: str = "any"
-    price_threshold: float = Field(default=10, gt=0)
-    market_cap_bucket: str | None = None
-    min_average_volume: float | None = Field(default=250_000, ge=0)
-    min_short_percent: float | None = Field(default=None, ge=0)
-    max_float_shares: float | None = Field(default=None, gt=0)
-    min_year_range_ratio: float | None = Field(default=2, ge=0)
-    trend: str | None = None
-
-
-class ScreenerRequest(BaseModel):
-    symbols: list[str] | None = None
-    filters: ScreenerFilters = Field(default_factory=ScreenerFilters)
 
 def _fill_company_facts(raw: dict[str, Any]) -> None:
     """Yahoo blocks company profiles on the hosted server. Finviz shows many of the same facts."""
@@ -278,7 +264,7 @@ def _reports(symbols: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, s
             try:
                 reports.append(future.result())
             except DataProviderError as error:
-                LOGGER.warning("Skipping %s from screener: %s", symbol, error)
+                LOGGER.warning("Skipping %s: %s", symbol, error)
                 errors.append({"symbol": symbol, "message": str(error)})
     return reports, errors
 
@@ -330,7 +316,7 @@ def health() -> dict[str, str]:
 @app.get("/api/rules")
 def rules() -> dict[str, Any]:
     return {
-        "criteria": CONFIG["criteria"],
+        "criteria": CONFIG["criteria"] | {"no_entry_before_report_days": CONFIG["trade_rules"]["no_entry_before_report_days"]},
         "watchlist": CONFIG["watchlist"],
         "reference_watchlist": CONFIG["reference_watchlist"],
     }
@@ -401,174 +387,30 @@ def ai_analyze_stock(symbol: str) -> dict[str, Any]:
     }
 
 
-@app.get("/api/hot")
-def hot(symbols: str | None = Query(default=None)) -> dict[str, Any]:
-    if symbols:
-        requested = [part for part in symbols.split(",") if part.strip()]
-        results, errors = _reports(requested[:30])
-        results.sort(
-            key=lambda item: abs(item["change_percent"])
-            if item["change_percent"] is not None
-            else -1,
-            reverse=True,
-        )
-        compact_results = [_compact_report(item) for item in results]
-        return {
-            "as_of": max(
-                (item["history"][-1]["date"] for item in compact_results), default=None
-            ),
-            "stocks": compact_results,
-            "errors": errors,
-        }
-
-    with market_scan_lock:
-        return _market_scan_response()
+@app.get("/api/stocks")
+def stocks(symbols: str = Query(min_length=1, max_length=400)) -> dict[str, Any]:
+    """Short reports for the stocks of a personal list."""
+    results, errors = _reports([part for part in symbols.split(",") if part.strip()][:30])
+    return {"stocks": [_compact_report(item) for item in results], "errors": errors}
 
 
-def _market_scan_response() -> dict[str, Any]:
-    mover_settings = CONFIG["market_movers"]
-    universe_filter = str(mover_settings["universe_filter"])
-    min_move = float(mover_settings["min_daily_move_percent"])
-    min_relative_volume = float(mover_settings["min_relative_volume"])
-    average_volume_period = int(CONFIG["indicators"]["average_volume_period"])
-    scan_cache_key = (
-        f"market-scan:v3:{universe_filter}:{min_move:g}:"
-        f"{min_relative_volume:g}:{average_volume_period}"
-    )
-    cached_scan = cache.get(scan_cache_key)
-    if (
-        isinstance(cached_scan, dict)
-        and isinstance(cached_scan.get("stocks"), list)
-        and isinstance(cached_scan.get("market_scan"), dict)
-    ):
-        return cached_scan
-
-    try:
-        constituents = cache.get_sp500_stocks()
-        if len(constituents) < int(mover_settings["minimum_constituents"]):
-            raise HTTPException(
-                status_code=503,
-                detail="S&P 500 constituents are not available yet; retry shortly.",
-            )
-        universe_symbols = [stock["ticker"] for stock in constituents]
-        history_by_symbol = provider.get_daily_histories(
-            universe_symbols,
-            period=str(mover_settings["history_period"]),
-            batch_size=int(mover_settings["history_batch_size"]),
-        )
-    except HTTPException:
-        raise
-    except DataProviderError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from error
-
-    screening_reports = {
-        symbol: analyze_stock(
-            {"symbol": symbol, "history": history, "warnings": [], "news": []},
-            CONFIG,
-        )
-        for symbol, history in history_by_symbol.items()
-        if len(history) >= 2
-    }
-    candidate_symbols = [
-        symbol
-        for symbol, report in screening_reports.items()
-        if report["relative_volume"] is not None
-        and report["change_percent"] is not None
-        and report["relative_volume"] > min_relative_volume
-        and abs(report["change_percent"]) >= min_move
-    ]
-    stocks_by_symbol = {stock["ticker"]: stock for stock in constituents}
-    reports = []
-    for symbol in candidate_symbols:
-        constituent = stocks_by_symbol[symbol]
-        history = history_by_symbol[symbol]
-        report = analyze_stock(
-            {
-                "symbol": symbol,
-                "name": constituent["company_name"],
-                "sector": constituent["sector"],
-                "history": history,
-                "warnings": [],
-                "news": [],
-            },
-            CONFIG,
-        )
-        report["weekly_history"] = complete_weekly_candles(history)
-        reports.append(report)
-    errors: list[dict[str, str]] = []
-    gainers = sorted(
-        (
-            report for report in reports
-            if report["change_percent"] is not None
-            and report["change_percent"] >= min_move
-            and report["relative_volume"] is not None
-            and report["relative_volume"] > min_relative_volume
-        ),
-        key=lambda report: report["change_percent"],
-        reverse=True,
-    )
-    losers = sorted(
-        (
-            report for report in reports
-            if report["change_percent"] is not None
-            and report["change_percent"] <= -min_move
-            and report["relative_volume"] is not None
-            and report["relative_volume"] > min_relative_volume
-        ),
-        key=lambda report: report["change_percent"],
-    )
-    results = [_compact_report(report) for report in gainers + losers]
-    as_of = max(
-        (history[-1]["date"] for history in history_by_symbol.values() if history),
-        default=None,
-    )
-    scanned_count = len(screening_reports)
-    response = {
-        "as_of": as_of,
-        "stocks": results,
-        "errors": errors,
-        "market_scan": {
-            "universe": str(mover_settings["universe_label"]),
-            "universe_size": len(universe_symbols),
-            "scanned_count": scanned_count,
-            "unavailable_count": len(universe_symbols) - len(history_by_symbol),
-            "minimum_daily_move_percent": min_move,
-            "minimum_relative_volume": min_relative_volume,
-        },
-    }
-    cache.set(
-        scan_cache_key,
-        response,
-        int(CONFIG["cache"]["market_scan_seconds"]),
-    )
-    return response
+@app.get("/api/screener")
+def screener() -> dict[str, Any]:
+    """Every stock of the last daily scan, with the presets. The page applies the filters."""
+    return screener_response(cache, CONFIG)
 
 
-@app.post("/api/screener")
-def screener(request: ScreenerRequest) -> dict[str, Any]:
-    symbols_to_scan = request.symbols or CONFIG["watchlist"]
-    if len(symbols_to_scan) > 30:
-        raise HTTPException(status_code=422, detail="You can scan up to 30 symbols at a time.")
-    if request.filters.price_mode not in {"any", "below", "above"}:
-        raise HTTPException(status_code=422, detail="Invalid price filter.")
-    allowed_caps = {"Mega Cap", "Large Cap", "Medium Cap", "Small Cap", "Tiny Cap"}
-    if request.filters.market_cap_bucket and request.filters.market_cap_bucket not in allowed_caps:
-        raise HTTPException(status_code=422, detail="Invalid market capitalization category.")
-    if request.filters.trend and request.filters.trend not in {"Rising", "Falling", "Mixed"}:
-        raise HTTPException(status_code=422, detail="Invalid trend selection.")
+@app.get("/api/knowledge")
+def course() -> dict[str, Any]:
+    return {"groups": knowledge.groups()}
 
-    reports, errors = _reports(symbols_to_scan)
-    matches: list[dict[str, Any]] = []
-    for report in reports:
-        matches_filter, reasons = matches_screener(report, request.filters.model_dump())
-        if matches_filter:
-            report["match_reasons"] = reasons
-            matches.append(report)
-    return {
-        "scanned": len(symbols_to_scan),
-        "matches": [_compact_report(item) for item in matches],
-        "errors": errors,
-    }
+
+@app.get("/api/knowledge/pictures/{name}")
+def course_picture(name: str) -> Response:
+    picture = knowledge.picture(name)
+    if picture is None:
+        raise HTTPException(status_code=404, detail="There is no such picture.")
+    return Response(picture, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/api/ideas")

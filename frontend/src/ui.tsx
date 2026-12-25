@@ -4,18 +4,19 @@ import { leave } from './saved'
 import type { SymbolMatch } from './types'
 
 export type Go = (page: Page, symbol?: string) => void
-export type Page = 'ideas' | 'watchlists' | 'movers' | 'analyze'
+export type Page = 'home' | 'screener' | 'watchlists' | 'knowledge' | 'analyze'
 
-export const href = (page: Page, symbol?: string) => `#${page}${symbol ? `?symbol=${encodeURIComponent(symbol)}` : ''}`
+export const link = (page: Page, params: Record<string, string>) => `#${page}?${new URLSearchParams(params)}`
+export const href = (page: Page, symbol?: string) => symbol ? link(page, { symbol }) : `#${page}`
 
-const LINKS: [Page, string][] = [['ideas', 'Ideas'], ['watchlists', 'Watchlists'], ['movers', 'Movers']]
+const LINKS: [Page, string][] = [['home', 'Home'], ['screener', 'Screener'], ['watchlists', 'Watchlists'], ['knowledge', 'Knowledge']]
 
 export function NavBar({ page }: { page?: Page }) {
   const [open, setOpen] = useState(false)
   const close = () => setOpen(false)
   return (
     <nav className="navbar" aria-label="Main">
-      <a href={href('ideas')} className="brand" onClick={close}>
+      <a href={href('home')} className="brand" onClick={close}>
         <img src={`${import.meta.env.BASE_URL}icon.svg?v=2`} alt="" width={52} height={52} />
         <span>Proofit</span>
       </a>

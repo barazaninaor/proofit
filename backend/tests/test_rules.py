@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from backend.app.rules import analyze_stock, matches_screener
+from backend.app.rules import analyze_stock
 
 CONFIG = {
     "criteria": {
@@ -230,57 +230,3 @@ def test_relative_volume_compares_latest_session_with_prior_average() -> None:
     )
 
     assert result["relative_volume"] == 2.0
-
-
-def test_screener_rejects_missing_values_when_filter_requires_them() -> None:
-    stock = {
-        "price": 25.0,
-        "market_cap_class": "Large Cap",
-        "average_volume_3m": None,
-        "short_percent_float": 12.0,
-        "float_shares": 20_000_000,
-        "year_range_ratio": 2.5,
-        "trend": "Rising",
-    }
-    filters = {
-        "price_mode": "above",
-        "price_threshold": 10,
-        "market_cap_bucket": None,
-        "min_average_volume": 250_000,
-        "min_short_percent": None,
-        "max_float_shares": 30_000_000,
-        "min_year_range_ratio": 2,
-        "trend": None,
-    }
-
-    matches, reasons = matches_screener(stock, filters)
-
-    assert not matches
-    assert reasons == []
-
-
-def test_screener_returns_matching_criteria() -> None:
-    stock = {
-        "price": 8.0,
-        "market_cap_class": "Small Cap",
-        "average_volume_3m": 300_000,
-        "short_percent_float": 12.5,
-        "float_shares": 9_000_000,
-        "year_range_ratio": 2.2,
-        "trend": "Rising",
-    }
-    filters = {
-        "price_mode": "below",
-        "price_threshold": 10,
-        "market_cap_bucket": "Small Cap",
-        "min_average_volume": 250_000,
-        "min_short_percent": 10,
-        "max_float_shares": 10_000_000,
-        "min_year_range_ratio": 2,
-        "trend": "Rising",
-    }
-
-    matches, reasons = matches_screener(stock, filters)
-
-    assert matches
-    assert len(reasons) == 7

@@ -3,13 +3,14 @@
 Personal English (LTR) swing-stock research app built from the supplied course
 document and stock-selection spreadsheet. The design follows Analystick.
 
-- **Ideas**: 14 course screens check the US market after every close and build
-  watchlists. Every match lists the course factors behind it.
+- **Home**: the most interesting matches of the daily screens, by theme.
+- **Screener**: filters over the whole scanned market (about 3,200 stocks), with
+  presets for momentum by gaps and by volume, and the 14 course setups.
 - **Watchlists**: your own list, plus lists by course theme (short, low float,
   reverse split, IPO, buzz, bio) and sector, filled from the daily screens.
 - **Stock page**: the course spreadsheet as a filled table, setups, charts, a
   trade plan with risk and reward and checks across your open trades, competitors, and optional AI analysis.
-- **Movers**: large moves in the S&P 500.
+- **Knowledge**: the course by topic, with its examples and pictures.
 
 It is an analysis tool, not investment advice.
 
@@ -20,7 +21,8 @@ checks every 15 minutes, and opening the site also starts a scan that is due.
 It reads quotes for about 3,200 stocks, then candles for up to 1,700
 relevant, and applies the rules of `backend/app/setups.py`. It takes about four
 minutes locally. Nothing is scanned while the market is open. Results are kept
-for 90 sessions in the `daily_screens` table.
+for 90 sessions in the `daily_screens` table. The table of the Screener is one
+row in the cache, and each scan replaces it.
 
 Yahoo Finance blocks the market query on Render, so the lists of the live site
 come from a home computer. `backend/scripts/daily_scan.py` scans there and saves
@@ -65,6 +67,18 @@ backend\.venv\Scripts\python backend\scripts\set_login.py <email>
 
 The API started from `.claude/launch.json` uses the local SQLite database, which
 has its own users: set `$env:DATABASE_URL = ''` first to add one there.
+
+## Course content
+
+The Knowledge page reads the course from the database, behind the login. Its
+source (`course.md` and `.webp` pictures) is in `backend/data/knowledge`, which
+is not in Git, because the repository is public and the course is not. The
+format is described in `backend/app/knowledge.py`. After a change, load it into
+the database of `DATABASE_URL`:
+
+```powershell
+backend\.venv\Scripts\python backend\scripts\load_knowledge.py
+```
 
 ## Render API with Neon
 

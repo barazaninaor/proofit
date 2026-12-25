@@ -1,8 +1,7 @@
 import { useState } from 'react'
 import { compact, day, money, percent, share, times, tone } from './lib'
-import { recentSymbols } from './saved'
-import type { Criteria, IdeaMatch, Ideas, IdeaScreen } from './types'
-import { Empty, Failed, href, Loading, Section, Spark, SymbolSearch, WatchButton, type Go } from './ui'
+import type { Criteria, IdeaMatch, Ideas } from './types'
+import { href, Spark, WatchButton, type Go } from './ui'
 
 export interface Shared {
   ideas: Ideas | null
@@ -34,64 +33,6 @@ export function ScanStatus({ ideas }: { ideas: Ideas }) {
         </p>
       )}
     </div>
-  )
-}
-
-export function IdeasPage({ ideas, ideasError, reloadIdeas, watchlist, toggle, go }: Shared) {
-  const [chosen, setChosen] = useState<string | null>(null)
-  const recent = recentSymbols()
-  const screens = ideas?.screens ?? []
-  const screen = screens.find((item) => item.id === chosen) ?? screens.find((item) => item.matches.length) ?? screens[0]
-  const groups = [...new Set(screens.map((item) => item.group))]
-
-  return (
-    <div className="page home">
-      <h1 className="main-title">Find Your Next Swing Idea</h1>
-      <p className="lead">After every close, 14 course screens check the US market and build your lists. Type a symbol to see its full course table.</p>
-      <SymbolSearch onSelect={(symbol) => go('analyze', symbol)} />
-      <div className="chips">
-        <span>{recent.length ? 'Recent' : 'Try'}</span>
-        {(recent.length ? recent : ['NVDA', 'PLTR', 'MU', 'TSLA', 'AMZN', 'CAT']).map((symbol) => <a key={symbol} href={href('analyze', symbol)}>{symbol}</a>)}
-      </div>
-
-      {ideasError && <Failed message={ideasError} retry={reloadIdeas} />}
-      {!ideas && !ideasError && <Loading text="Reading the daily lists" note="About a minute more if the server was asleep." />}
-      {ideas && <ScanStatus ideas={ideas} />}
-      {ideas && groups.map((group) => (
-        <div key={group}>
-          <h2 className="group">{group}</h2>
-          <div className="grid four screens">
-            {screens.filter((item) => item.group === group).map((item) => (
-              <button
-                key={item.id} className="card hover" aria-pressed={item.id === screen?.id}
-                onClick={() => { setChosen(item.id); document.getElementById('matches-table')?.scrollIntoView({ behavior: 'smooth' }) }}
-              >
-                <span className="screen-count">{item.count}</span>
-                <h3>{item.title}</h3>
-                <p>{item.summary}</p>
-              </button>
-            ))}
-          </div>
-        </div>
-      ))}
-      {screen && ideas?.session && <ScreenResults key={screen.id} screen={screen} watchlist={watchlist} toggle={toggle} />}
-    </div>
-  )
-}
-
-function ScreenResults({ screen, watchlist, toggle }: { screen: IdeaScreen; watchlist: string[]; toggle: (symbol: string) => void }) {
-  return (
-    <Section id="matches-table" title={screen.title} intro={screen.rule}>
-      <p className="muted">
-        {screen.lesson} of the course. Sorted by course factors met.
-        {screen.count > screen.matches.length && ` Showing the first ${screen.matches.length} of ${screen.count}.`}
-        {screen.finviz_url && <> <a href={screen.finviz_url} target="_blank" rel="noreferrer">Open a Similar Screen in Finviz</a></>}
-      </p>
-      {screen.matches.length ? <IdeaTable matches={screen.matches} watchlist={watchlist} toggle={toggle} /> : (
-        <Empty title="No stock passed today" message="That is normal. The course prefers no trade over a weak one." />
-      )}
-      <p className="muted">A match is an idea to study, not a signal to buy or sell.</p>
-    </Section>
   )
 }
 
@@ -137,7 +78,7 @@ export function IdeaTable({ matches, watchlist, toggle, labels }: { matches: Ide
   )
 }
 
-function Why({ match }: { match: IdeaMatch }) {
+export function Why({ match }: { match: IdeaMatch }) {
   return (
     <div className="why-box">
       <strong>{match.headline}</strong>

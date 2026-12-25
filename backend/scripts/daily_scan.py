@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from backend.app import main as app  # noqa: E402
 from backend.app.cache import SQLiteCache  # noqa: E402
 from backend.app.market_data import market_is_open  # noqa: E402
+from backend.app.screener import TABLE_KEY  # noqa: E402
 
 LOGGER = logging.getLogger("daily_scan")
 
@@ -31,8 +32,9 @@ def run() -> int:
     app.scanner.source.cache = SQLiteCache(ROOT / "backend" / "data" / "market_cache.sqlite3")
     try:
         session = app.scanner.source.last_session()
-        if app.cache.get_screen_sessions(1) == [session]:
-            LOGGER.info("The lists of %s are already saved.", session)
+        table = app.cache.get(TABLE_KEY) or {}
+        if app.cache.get_screen_sessions(1) == [session] and table.get("session") == session:
+            LOGGER.info("The lists and the Screener table of %s are already saved.", session)
             return 0
         LOGGER.info("Scanning the session of %s.", session)
         LOGGER.info("Finished: %s", app.scanner.run())

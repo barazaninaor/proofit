@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ScanStatus, IdeaTable, type Shared } from './IdeasPage'
+import { ScanStatus, IdeaTable, type Shared } from './IdeaTable'
 import { compact, money, percent, request, share, times, tone } from './lib'
 import type { Criteria, IdeaMatch, Ideas, StockReport } from './types'
 import { Empty, Failed, href, Loading, Section, Spark, SymbolSearch, WatchButton } from './ui'
@@ -32,7 +32,7 @@ function collect(ideas: Ideas | null): Map<string, Entry> {
   return entries
 }
 
-export function WatchlistsPage({ ideas, ideasError, reloadIdeas, criteria, watchlist, toggle, go }: Shared) {
+export function WatchlistsPage({ ideas, ideasError, reloadIdeas, criteria, watchlist, toggle }: Shared) {
   const [view, setView] = useState('mine')
   const [sector, setSector] = useState('')
   const entries = useMemo(() => collect(ideas), [ideas])
@@ -53,7 +53,7 @@ export function WatchlistsPage({ ideas, ideasError, reloadIdeas, criteria, watch
           </button>
         ))}
       </div>
-      {view === 'mine' ? <MyList criteria={criteria} watchlist={watchlist} toggle={toggle} entries={entries} go={go} /> : (
+      {view === 'mine' ? <MyList criteria={criteria} watchlist={watchlist} toggle={toggle} entries={entries} /> : (
         <Section title={theme?.title ?? ''} intro={theme?.text}>
           {ideasError && <Failed message={ideasError} retry={reloadIdeas} />}
           {!ideas && !ideasError && <Loading text="Reading the daily lists" />}
@@ -74,9 +74,9 @@ export function WatchlistsPage({ ideas, ideasError, reloadIdeas, criteria, watch
   )
 }
 
-interface HotResponse { stocks: StockReport[]; errors: { symbol: string; message: string }[]; as_of: string | null }
+interface ListResponse { stocks: StockReport[]; errors: { symbol: string; message: string }[] }
 
-function MyList({ criteria, watchlist, toggle, entries, go }: Pick<Shared, 'criteria' | 'watchlist' | 'toggle' | 'go'> & { entries: Map<string, Entry> }) {
+function MyList({ criteria, watchlist, toggle, entries }: Pick<Shared, 'criteria' | 'watchlist' | 'toggle'> & { entries: Map<string, Entry> }) {
   const [reports, setReports] = useState<Record<string, StockReport>>({})
   const [failed, setFailed] = useState<{ key: string; message: string } | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -86,7 +86,7 @@ function MyList({ criteria, watchlist, toggle, entries, go }: Pick<Shared, 'crit
   useEffect(() => {
     if (!missing) return
     const control = new AbortController()
-    request<HotResponse>(`/api/hot?symbols=${encodeURIComponent(missing)}`, { signal: control.signal })
+    request<ListResponse>(`/api/stocks?symbols=${encodeURIComponent(missing)}`, { signal: control.signal })
       .then((found) => {
         if (found.errors.length) setFailed({ key: '', message: found.errors.map((item) => `${item.symbol}: ${item.message}`).join(' ') })
         if (found.stocks.length) setReports((known) => ({ ...known, ...Object.fromEntries(found.stocks.map((stock) => [stock.symbol, stock])) }))
@@ -129,7 +129,7 @@ function MyList({ criteria, watchlist, toggle, entries, go }: Pick<Shared, 'crit
           </table>
         </div>
       )}
-      {rows.length > 0 && criteria && <p className="muted">✓ means the stock meets the number in the spreadsheet: volume {compact(criteria.average_volume_3m_min)}, float {compact(criteria.float_shares_watch)}, yearly range {criteria.year_range_ratio_watch}×, short {criteria.short_percent_float_watch}%. <a href={href('ideas')} onClick={() => go('ideas')}>Find More Ideas</a></p>}
+      {rows.length > 0 && criteria && <p className="muted">✓ means the stock meets the number in the spreadsheet: volume {compact(criteria.average_volume_3m_min)}, float {compact(criteria.float_shares_watch)}, yearly range {criteria.year_range_ratio_watch}×, short {criteria.short_percent_float_watch}%. <a href={href('screener')}>Find More Stocks</a></p>}
     </Section>
   )
 }

@@ -63,6 +63,13 @@ export interface IdeaScreen {
   matches: IdeaMatch[]
 }
 
+export interface PickGroup {
+  id: string
+  title: string
+  text: string
+  picks: { match: IdeaMatch; screen: string; lists: string[] }[]
+}
+
 export interface Ideas {
   session: string | null
   summary: {
@@ -75,6 +82,7 @@ export interface Ideas {
     created_at: string
   } | null
   screens: IdeaScreen[]
+  picks: PickGroup[]
   scan: { running: boolean; step: string | null; progress: number; error: string | null }
   market_open: boolean
 }
@@ -84,6 +92,7 @@ export interface Criteria {
   short_percent_float_watch: number
   float_shares_watch: number
   year_range_ratio_watch: number
+  no_entry_before_report_days: number
 }
 
 export interface CourseRow {

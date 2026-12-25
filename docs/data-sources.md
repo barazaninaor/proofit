@@ -81,15 +81,17 @@ Gemini. The free plan covers mostly large companies (checked in December 2026:
 PLTR and KO yes; UPST, HAE, MU and CRWV no) and allows 250 calls a day. News, insider trades
 and the economic calendar need a paid plan.
 
-## Peers and market movers
+## Peers and the Screener
 
 Wikipedia's S&P 500 constituent table is synchronized into the `stocks` table
 on startup when the list is missing or from a prior month, then checked daily
 while the server remains running. Removed constituents remain in the database
-but are no longer marked as active S&P 500 members. The mover scan downloads
-daily Yahoo Finance history in batches for all active constituents. A stock is
-shown only when its latest completed daily move meets the configured minimum
-and its volume exceeds the average of the prior configured 63 sessions.
-Missing price history is excluded and counted in the scan response. Finviz
-remains the peer-discovery source. The universe, scan thresholds, history
-window, batch size, and cache lifetimes are set in `backend/config/rules.yaml`.
+but are no longer marked as active S&P 500 members. Finviz is the
+peer-discovery source.
+
+The Screener table comes from the daily scan: price, volume, gap, 52-week range
+and averages from the Yahoo market query for every stock. Week, month, quarter
+and daily range are known only for stocks whose candles the scan read, and
+short interest and float only where the scan read company details. A missing
+value stays empty, and a filter on it hides the stock. When the float is
+unknown, the number of all shares is used as its upper limit.

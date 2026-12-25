@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { IdeasPage, type Shared } from './IdeasPage'
+import { HomePage } from './HomePage'
+import type { Shared } from './IdeaTable'
+import { KnowledgePage } from './KnowledgePage'
 import { isLoggedIn, onLoginChange, request } from './lib'
 import { Login } from './Login'
-import { MoversPage } from './MoversPage'
 import { flush, loadSaved, save, savedList, useSaved } from './saved'
+import { ScreenerPage } from './ScreenerPage'
 import { StockPage } from './StockPage'
 import type { Criteria, Ideas } from './types'
 import { Failed, Footer, href, Loading, NavBar, type Page } from './ui'
@@ -11,15 +13,18 @@ import { WatchlistsPage } from './WatchlistsPage'
 
 // Links from the earlier version of the site still open the right page.
 const PAGES: Record<string, Page> = {
-  ideas: 'ideas', watchlists: 'watchlists', movers: 'movers', analyze: 'analyze', prospect: 'analyze', hot: 'movers', screener: 'watchlists',
+  home: 'home', screener: 'screener', watchlists: 'watchlists', knowledge: 'knowledge', analyze: 'analyze',
+  ideas: 'home', prospect: 'analyze', movers: 'screener', hot: 'screener',
 }
-const TITLES: Record<Page, string> = { ideas: 'Ideas', watchlists: 'Watchlists', movers: 'Movers', analyze: 'Analyze' }
+const TITLES: Record<Page, string> = { home: 'Home', screener: 'Screener', watchlists: 'Watchlists', knowledge: 'Knowledge', analyze: 'Analyze' }
 
-function readRoute(): { page: Page; symbol: string } {
+interface Route { page: Page; symbol: string; query: string }
+
+function readRoute(): Route {
   const [name = '', query = ''] = window.location.hash.slice(1).split('?', 2)
-  const page = PAGES[name] ?? 'ideas'
+  const page = PAGES[name] ?? 'home'
   const symbol = new URLSearchParams(query).get('symbol')?.trim().toUpperCase() ?? ''
-  return page === 'analyze' && !symbol ? { page: 'ideas', symbol } : { page, symbol }
+  return page === 'analyze' && !symbol ? { page: 'home', symbol, query } : { page, symbol, query }
 }
 
 export default function App() {
@@ -53,14 +58,15 @@ function SavedSite() {
 
 function Site() {
   const { items, error: saveError, unsaved } = useSaved()
-  const [{ page, symbol }, setRoute] = useState(readRoute)
+  const [{ page, symbol, query }, setRoute] = useState(readRoute)
+  const [visit, setVisit] = useState(0)
   const [firstList, setFirstList] = useState<string[] | null>(null)
   const [ideas, setIdeas] = useState<Ideas | null>(null)
   const [criteria, setCriteria] = useState<Criteria | null>(null)
   const [ideasError, setIdeasError] = useState('')
 
   useEffect(() => {
-    const sync = () => { setRoute(readRoute()); window.scrollTo(0, 0) }
+    const sync = () => { setRoute(readRoute()); setVisit((count) => count + 1); window.scrollTo(0, 0) }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
   }, [])
@@ -105,9 +111,10 @@ function Site() {
       <NavBar page={page} />
       <main>
         {saveError && unsaved && <p className="save-error" role="alert">Your last change is not saved yet: {saveError} <button className="btn small" onClick={flush}>Try Again</button></p>}
-        {page === 'ideas' && <IdeasPage {...shared} />}
+        {page === 'home' && <HomePage {...shared} />}
+        {page === 'screener' && <ScreenerPage key={visit} query={query} {...shared} />}
         {page === 'watchlists' && <WatchlistsPage {...shared} />}
-        {page === 'movers' && <MoversPage {...shared} />}
+        {page === 'knowledge' && <KnowledgePage query={query} />}
         {page === 'analyze' && <StockPage key={symbol} symbol={symbol} {...shared} />}
       </main>
       <Footer />

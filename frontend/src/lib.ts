@@ -29,7 +29,7 @@ export function endSession() {
   saveToken(null)
 }
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function send(path: string, init?: RequestInit): Promise<Response> {
   if (import.meta.env.VITE_STATIC_PREVIEW === 'true') {
     throw new Error('This preview has no data server.')
   }
@@ -46,8 +46,13 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const body = (await response.json().catch(() => null)) as { detail?: unknown } | null
     throw new Error(typeof body?.detail === 'string' ? body.detail : `Server error (${response.status})`)
   }
-  return (await response.json()) as T
+  return response
 }
+
+export const request = async <T>(path: string, init?: RequestInit) => (await (await send(path, init)).json()) as T
+
+/** Pictures of the course need the login, so an ordinary image address cannot load them. */
+export const requestPicture = async (path: string) => URL.createObjectURL(await (await send(path)).blob())
 
 const isNumber = (value: number | null | undefined): value is number => value != null && Number.isFinite(value)
 

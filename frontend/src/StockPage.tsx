@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Factors, type Shared } from './IdeasPage'
+import { Factors, type Shared } from './IdeaTable'
 import { compact, money, percent, request, share, times, titleCase, tone } from './lib'
 import { remember, useSaved } from './saved'
 import { PriceChart, type ChartLevel } from './PriceChart'
