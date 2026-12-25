@@ -3,19 +3,24 @@ from __future__ import annotations
 import logging
 import math
 import re
+import time
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from threading import Lock
+from typing import Any, Callable, Protocol
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import yaml
 import yfinance as yf
-from yfinance.exceptions import YFException
+from yfinance.exceptions import YFException, YFRateLimitError
 
 from .cache import CacheStore
 
 LOGGER = logging.getLogger(__name__)
+# yfinance.download collects results in module-level variables, so two downloads
+# at once (a page and the daily scan) would mix or lose each other's candles.
+DOWNLOAD_LOCK = Lock()
 NEW_YORK = ZoneInfo("America/New_York")
 SYMBOL_LIST_PATH = Path(__file__).resolve().parents[1] / "config" / "symbols.yaml"
 with SYMBOL_LIST_PATH.open(encoding="utf-8") as file:
@@ -101,6 +106,61 @@ def _serialize_history(history: pd.DataFrame) -> list[dict[str, Any]]:
     return rows
 
 
+def _info_date(value: Any) -> str | None:
+    seconds = _number(value)
+    if seconds is None:
+        return None
+    moment = pd.Timestamp("1970-01-01", tz="UTC") + pd.Timedelta(seconds=seconds)
+    return moment.tz_convert(NEW_YORK).date().isoformat()
+
+
+def _profile_fields(info: dict[str, Any]) -> dict[str, Any]:
+    """Company facts for the course card. Yahoo growth and holdings are fractions."""
+
+    def percent(name: str) -> float | None:
+        value = _number(info.get(name))
+        return None if value is None else round(value * 100, 2)
+
+    shares, before = _number(info.get("sharesShort")), _number(info.get("sharesShortPriorMonth"))
+    listed = _number(info.get("firstTradeDateMilliseconds"))
+    dividend = _number(info.get("dividendYield"))
+    return {
+        "summary": info.get("longBusinessSummary"),
+        "website": info.get("website"),
+        "employees": _number(info.get("fullTimeEmployees")),
+        "days_to_cover": _number(info.get("shortRatio")),
+        "shares_short_prior": before,
+        "short_change_percent": round((shares / before - 1) * 100, 2) if shares is not None and before else None,
+        "short_date": _info_date(info.get("dateShortInterest")),
+        "trailing_eps": _number(info.get("trailingEps")),
+        "forward_eps": _number(info.get("forwardEps")),
+        "profit_margin_percent": percent("profitMargins"),
+        "info_revenue_growth_percent": percent("revenueGrowth"),
+        # Yahoo leaves the field out for companies that pay nothing.
+        "dividend_yield": dividend if dividend is not None else 0.0 if info.get("marketCap") else None,
+        "institutions_percent": percent("heldPercentInstitutions"),
+        "insiders_percent": percent("heldPercentInsiders"),
+        "first_trade_date": None if listed is None else _info_date(listed / 1000),
+        "next_earnings": _info_date(info.get("earningsTimestampStart") or info.get("earningsTimestamp")),
+        "target_high_price": _number(info.get("targetHighPrice")),
+        "target_low_price": _number(info.get("targetLowPrice")),
+        "analyst_count": _number(info.get("numberOfAnalystOpinions")),
+        "analyst_rating": info.get("recommendationKey"),
+    }
+
+
+RATE_LIMIT_WAIT_SECONDS = 12
+
+
+def _patiently(read: Callable[[], Any]) -> Any:
+    """Yahoo's request limit passes within seconds, so one wait saves the page."""
+    try:
+        return read()
+    except YFRateLimitError:
+        time.sleep(RATE_LIMIT_WAIT_SECONDS)
+        return read()
+
+
 class YFinanceProvider:
     def __init__(
         self,
@@ -125,22 +185,22 @@ class YFinanceProvider:
 
     def get_stock(self, symbol: str) -> dict[str, Any]:
         symbol = symbol.strip().upper()
-        cached = self.cache.get(f"stock:v4:{symbol}")
+        cached = self.cache.get(f"stock:v6:{symbol}")
         if cached is not None:
             return cached
 
         ticker = yf.Ticker(symbol)
         warnings: list[str] = []
         try:
-            info = ticker.get_info()
+            info = _patiently(ticker.get_info)
         except Exception as error:
             LOGGER.warning("Yahoo Finance profile lookup failed for %s: %s", symbol, error)
             info = {}
             warnings.append("Company profile data could not be retrieved from Yahoo Finance.")
 
         try:
-            history = ticker.history(
-                period="max", interval="1d", auto_adjust=False, actions=False
+            history = _patiently(
+                lambda: ticker.history(period="max", interval="1d", auto_adjust=False, actions=False)
             )
         except Exception as error:
             LOGGER.error("Yahoo Finance price history failed for %s: %s", symbol, error)
@@ -158,7 +218,8 @@ class YFinanceProvider:
         float_shares = _number(info.get("floatShares"))
         shares_short = _number(info.get("sharesShort"))
         if short_pct is not None:
-            short_pct = short_pct * 100 if abs(short_pct) <= 1 else short_pct
+            # Yahoo always returns a fraction; heavily shorted stocks can pass 1 (100%).
+            short_pct = short_pct * 100
         elif shares_short is not None and float_shares:
             short_pct = shares_short / float_shares * 100
 
@@ -190,6 +251,7 @@ class YFinanceProvider:
             "target_mean_price": _number(info.get("targetMeanPrice")),
             "52_week_high": _number(info.get("fiftyTwoWeekHigh")),
             "52_week_low": _number(info.get("fiftyTwoWeekLow")),
+            **_profile_fields(info),
             "history": rows,
             "warnings": warnings,
         }
@@ -198,9 +260,14 @@ class YFinanceProvider:
         except Exception as error:
             LOGGER.warning("Yahoo Finance news lookup failed for %s: %s", symbol, error)
             result["news"] = []
-            result["warnings"].append("News is unavailable from the current data provider.")
+        if not result["news"]:
+            try:
+                result["news"] = self._search_news(symbol)
+            except Exception as error:
+                LOGGER.warning("Yahoo Finance news search failed for %s: %s", symbol, error)
+                result["warnings"].append("News is unavailable from the current data provider.")
 
-        self.cache.set(f"stock:v4:{symbol}", result, self.stock_ttl)
+        self.cache.set(f"stock:v6:{symbol}", result, self.stock_ttl)
         return result
 
     def get_benchmark_histories(
@@ -235,7 +302,7 @@ class YFinanceProvider:
 
     def get_analysis_fundamentals(self, symbol: str) -> dict[str, Any]:
         symbol = symbol.strip().upper()
-        cache_key = f"analysis-fundamentals:v1:{symbol}"
+        cache_key = f"analysis-fundamentals:v2:{symbol}"
         cached = self.cache.get(cache_key)
         if isinstance(cached, dict):
             return cached
@@ -267,6 +334,7 @@ class YFinanceProvider:
         result = {
             "quarterly_financials": quarterly_financials,
             "earnings_dates": earnings_dates,
+            **self._course_extras(ticker, symbol),
             "fundamental_warnings": list(dict.fromkeys(warnings)),
         }
         ttl = (
@@ -276,6 +344,73 @@ class YFinanceProvider:
         )
         self.cache.set(cache_key, result, ttl)
         return result
+
+    def _course_extras(self, ticker: yf.Ticker, symbol: str) -> dict[str, Any]:
+        """Optional rows of the course card. A failed part stays empty and is logged."""
+        cutoff = pd.Timestamp.now() - pd.DateOffset(months=6)
+
+        def annual() -> list[dict[str, Any]]:
+            frame = ticker.income_stmt
+            return [] if frame is None or frame.empty else self._serialize_quarterly_financials(frame)
+
+        def upgrades() -> list[dict[str, Any]]:
+            frame = ticker.upgrades_downgrades
+            if frame is None or frame.empty:
+                return []
+            return [
+                {
+                    "date": pd.Timestamp(when).date().isoformat(), "firm": row.get("Firm"),
+                    "grade": row.get("ToGrade") or None, "action": row.get("Action") or None,
+                    "target": _number(row.get("currentPriceTarget")) or None,
+                }
+                for when, row in frame.sort_index(ascending=False).head(6).iterrows()
+            ]
+
+        def insiders() -> list[dict[str, Any]]:
+            frame = ticker.insider_transactions
+            if frame is None or frame.empty:
+                return []
+            rows = []
+            for _index, row in frame.iterrows():
+                when, text = pd.Timestamp(row.get("Start Date")), str(row.get("Text") or "")
+                if pd.isna(when) or when < cutoff or not text.lower().startswith(("sale", "purchase")):
+                    continue
+                rows.append({
+                    "date": when.date().isoformat(), "name": row.get("Insider"), "position": row.get("Position"),
+                    "side": "buy" if text.lower().startswith("purchase") else "sell", "value": _number(row.get("Value")),
+                })
+            return rows[:40]
+
+        def holders() -> list[dict[str, Any]]:
+            frame = ticker.institutional_holders
+            if frame is None or frame.empty:
+                return []
+            return [
+                {
+                    "name": str(row.get("Holder")), "date": pd.Timestamp(row.get("Date Reported")).date().isoformat(),
+                    "percent": None if (held := _number(row.get("pctHeld"))) is None else round(held * 100, 2),
+                    "change_percent": None if (change := _number(row.get("pctChange"))) is None else round(change * 100, 2),
+                }
+                for _index, row in frame.iterrows()
+            ]
+
+        def splits() -> list[dict[str, Any]]:
+            series = ticker.splits
+            return [] if series is None else [
+                {"date": when.date().isoformat(), "ratio": float(ratio)} for when, ratio in series.items() if ratio
+            ]
+
+        extras: dict[str, Any] = {}
+        for name, read in {
+            "annual_financials": annual, "analyst_changes": upgrades, "insider_trades": insiders,
+            "institutional_holders": holders, "splits": splits,
+        }.items():
+            try:
+                extras[name] = read()
+            except Exception as error:
+                LOGGER.warning("Yahoo Finance %s failed for %s: %s", name, symbol, error)
+                extras[name] = []
+        return extras
 
     @staticmethod
     def _df_to_year_map(df: Any) -> dict[int, dict[str, float | None]]:
@@ -606,6 +741,11 @@ class YFinanceProvider:
                     "net_income": _number(statement.at[earnings_row, timestamp])
                     if earnings_row is not None
                     else None,
+                    **(
+                        {"eps": _number(statement.at["Diluted EPS", timestamp])}
+                        if "Diluted EPS" in statement.index
+                        else {}
+                    ),
                 }
             )
         return sorted(periods, key=lambda item: item["period"], reverse=True)
@@ -643,17 +783,18 @@ class YFinanceProvider:
         for offset in range(0, len(normalized_symbols), batch_size):
             batch = normalized_symbols[offset:offset + batch_size]
             try:
-                downloaded = yf.download(
-                    batch,
-                    period=period,
-                    interval="1d",
-                    auto_adjust=False,
-                    actions=False,
-                    group_by="ticker",
-                    threads=8,
-                    progress=False,
-                    timeout=20,
-                )
+                with DOWNLOAD_LOCK:
+                    downloaded = yf.download(
+                        batch,
+                        period=period,
+                        interval="1d",
+                        auto_adjust=False,
+                        actions=False,
+                        group_by="ticker",
+                        threads=8,
+                        progress=False,
+                        timeout=20,
+                    )
             except Exception as error:
                 failed_batches += 1
                 LOGGER.warning(
@@ -756,6 +897,15 @@ class YFinanceProvider:
         ttl = self.symbols_ttl if source == "yahoo" else self.fallback_symbols_ttl
         self.cache.set(f"symbols:v2:{query}", response, ttl)
         return response
+
+    @staticmethod
+    def _search_news(symbol: str) -> list[dict[str, str]]:
+        """Second source for headlines; keeps only those that Yahoo links to the stock."""
+        return [
+            {"title": str(item["title"]), "publisher": str(item.get("publisher") or ""), "url": str(item.get("link") or "")}
+            for item in yf.Search(symbol, max_results=1, news_count=10).news
+            if item.get("title") and symbol in (item.get("relatedTickers") or [])
+        ][:8]
 
     @staticmethod
     def _get_news(ticker: yf.Ticker) -> list[dict[str, str]]:

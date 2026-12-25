@@ -1,0 +1,30 @@
+name: Daily market scan
+
+# Wakes the server after the US close, so the lists are ready even when nobody opened the site.
+on:
+  schedule:
+    - cron: "45 21 * * 1-5"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Start the scan and keep the server awake until it finishes
+        env:
+          API: https://proofit-backend.onrender.com
+        run: |
+          curl --fail --silent --show-error --retry 8 --retry-delay 20 --retry-all-errors --max-time 120 -o /dev/null "$API/api/ideas"
+          for _ in $(seq 60); do
+            sleep 30
+            state=$(curl --silent --max-time 60 "$API/api/ideas/status" || true)
+            echo "$state"
+            if echo "$state" | grep -q '"running":false'; then
+              echo "$state" | grep -q '"error":null'
+              exit
+            fi
+          done
+          exit 1

@@ -42,6 +42,34 @@ not calculate remaining capacity after existing positions. It is not a
 per-stock allocation recommendation. External providers such as FMP may be
 added later, but require a separately configured API key and validation.
 
+## Daily screens
+
+Finviz's `robots.txt` does not allow automated access to its screener pages, so
+the app does not read them. The same kind of filters run through Yahoo's
+screener for the whole US market (`backend/app/market_data.py`), and every
+screen has a link that opens a similar screen in Finviz. The links are
+approximate: Finviz has fixed steps, and some course rules have no Finviz filter.
+
+Float and short interest are read per stock, only for stocks that already pass
+the chart rules, and are cached for 48 hours. A stock whose value is missing
+does not pass a screen that needs it.
+
+## Course table
+
+| Rows | Source |
+| --- | --- |
+| Price, volume, range, trend, gaps, candles, levels, Fibonacci | Completed Yahoo candles, calculated in `technicals.py` |
+| Size, float, short, targets, reports, EPS, holders, insiders | Yahoo Finance |
+| Index, competitors | Finviz stock page, cached for 24 hours |
+| Acquisition and management | Keyword search in recent headlines only |
+| Economic announcements (macro) | No free source connected; shown as N/A |
+| Horizon, goals, entry, adjustments | Filled in by you in the trade plan |
+
+ATR appears in two forms. The course formula is the 14-session range divided by
+14; the usual formula averages the daily ranges and is several times larger. The
+trade plan uses the usual one, because a stop based on the smaller number would
+sit inside ordinary daily movement.
+
 ## Peers and market movers
 
 Wikipedia's S&P 500 constituent table is synchronized into the `stocks` table

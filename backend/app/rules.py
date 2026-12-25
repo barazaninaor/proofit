@@ -72,6 +72,26 @@ def _correlation(
     return _round(float(correlation), 3), len(dates)
 
 
+def peer_comparison(
+    history: list[dict[str, Any]],
+    peer_histories: dict[str, list[dict[str, Any]]],
+    minimum_sessions: int,
+) -> dict[str, float | None]:
+    """Correlation and quarterly performance of the middle competitor."""
+    correlations, quarters = [], []
+    for peer_history in peer_histories.values():
+        value, _sessions = _correlation(history, peer_history, minimum_sessions)
+        if value is not None:
+            correlations.append(value)
+        quarter = _performance([row["close"] for row in peer_history if row.get("close")], 63)
+        if quarter is not None:
+            quarters.append(quarter)
+    return {
+        "median_correlation": _round(float(pd.Series(correlations).median())) if correlations else None,
+        "median_quarter_percent": _round(float(pd.Series(quarters).median())) if quarters else None,
+    }
+
+
 def _year_over_year_growth(
     financials: list[dict[str, Any]], field: str
 ) -> tuple[float | None, str | None, str | None]:
