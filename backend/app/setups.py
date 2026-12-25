@@ -75,6 +75,10 @@ def _below_high(bars: Bars, config: dict[str, Any]) -> float:
     return (1 - float(bars.close[-1]) / high) * 100
 
 
+def bars_until(bars: Bars, count: int) -> Bars:
+    return Bars(bars.dates[:count], bars.open[:count], bars.high[:count], bars.low[:count], bars.close[:count], bars.volume[:count])
+
+
 def _at_least(value: float | None, minimum: float) -> bool | None:
     return None if value is None else value >= minimum
 
@@ -356,6 +360,38 @@ def before_earnings(bars: Bars, facts: dict[str, Any], config: dict[str, Any]) -
     ], float(bars.high[-config["technicals"]["year_sessions"]:].max()), ["The course closes swing trades before a report, or accepts the risk knowingly"])
 
 
+def halved(bars: Bars, facts: dict[str, Any], config: dict[str, Any]) -> dict[str, Any] | None:
+    """A fast fall of about half, down to support that existed before the fall."""
+    rules, chart = config["screens"], config["technicals"]
+    if len(bars) < chart["minimum_year_sessions"]:
+        return None
+    year = bars.tail(chart["year_sessions"])
+    peak = int(np.argmax(year.high))
+    sessions, price = len(year) - 1 - peak, float(bars.close[-1])
+    drop = (1 - price / float(year.high[peak])) * 100
+    if not 0 < sessions <= rules["halved_max_sessions"] or abs(drop - rules["halved_drop_percent"]) > rules["halved_tolerance_percent"]:
+        return None
+    # Only swing points from before the peak count, so the fall cannot prove its own support.
+    before = bars_until(bars, len(bars) - 1 - sessions)
+    reach = rules["halved_support_percent"] / 100
+    zones = [
+        zone for side in ta.price_levels(before, chart, price).values() for zone in side
+        if zone["touches"] >= rules["halved_support_touches"] and price * (1 - reach) <= zone["price"] <= price * (1 + chart["level_tolerance_percent"] / 100)
+    ]
+    if not zones:
+        return None
+    zone = max(zones, key=lambda item: item["touches"])
+    index = len(bars) - 1
+    low_age = index - (index - 9 + int(np.argmin(bars.low[-10:])))
+    volume = _rv(bars, index, config)
+    return _signal(bars, index, f"Fell {drop:.0f}% in {sessions} sessions, to support near {zone['price']}", [
+        (f"Support with 3 touches or more ({zone['touches']})", zone["touches"] >= 3),
+        ("No new low in the last 3 sessions", low_age >= 3),
+        ("Last candle closed in its upper half", _position(bars, index) >= 0.5),
+        ("Volume above average", _at_least(volume, 1)),
+    ], zone["price"], ["The trend is broken after a fall this deep. This is an area to study, not an entry"])
+
+
 def growth_trend(bars: Bars, facts: dict[str, Any], config: dict[str, Any]) -> dict[str, Any] | None:
     growth = facts.get("revenue_growth_percent")
     if growth is None or growth < config["classification"]["growth_revenue_percent"] or trend_name(bars) != "Rising":
@@ -418,6 +454,10 @@ SCREENS: tuple[Screen, ...] = (
            "The float shrinks and speculators arrive.",
            "Reverse split in the last 60 days.",
            "", reverse_split),
+    Screen("halved", "Fast Fall to Support", "Speculative", "Group chat",
+           "Lost about half its price quickly and reached old support.",
+           "43–57% below a 52-week high set in the last 63 sessions, close to support that was touched at least twice before the fall.",
+           "sh_avgvol_o200,ta_highlow52w_b40h", halved),
     Screen("earnings", "Strong Before Earnings", "Prepare", "Lesson 12",
            "Rising stocks that report soon. Prepare the list ahead of time.",
            "Report within 14 days, rising trend, within 10% of the 52-week high.",

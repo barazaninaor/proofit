@@ -3,12 +3,12 @@
 Personal English (LTR) swing-stock research app built from the supplied course
 document and stock-selection spreadsheet. The design follows Analystick.
 
-- **Ideas**: 13 course screens check the US market after every close and build
+- **Ideas**: 14 course screens check the US market after every close and build
   watchlists. Every match lists the course factors behind it.
 - **Watchlists**: your own list, plus lists by course theme (short, low float,
   reverse split, IPO, buzz, bio) and sector, filled from the daily screens.
 - **Stock page**: the course spreadsheet as a filled table, setups, charts, a
-  trade plan with risk and reward, competitors, and optional AI analysis.
+  trade plan with risk and reward and checks across your open trades, competitors, and optional AI analysis.
 - **Movers** (S&P 500) and **Prospect** (long-term value).
 
 It is an analysis tool, not investment advice.
@@ -17,7 +17,7 @@ It is an analysis tool, not investment advice.
 
 `backend/app/scanner.py` runs once for every completed US session. The server
 checks every 15 minutes, and opening the site also starts a scan that is due.
-It reads quotes for about 3,200 stocks, then candles for the 1,300 most
+It reads quotes for about 3,200 stocks, then candles for up to 1,700
 relevant, and applies the rules of `backend/app/setups.py`. It takes about four
 minutes locally. Nothing is scanned while the market is open. Results are kept
 for 90 sessions in the `daily_screens` table.

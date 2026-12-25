@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from .cache import CacheStore, PostgresCache, SQLiteCache
 from .course_card import build_course_card
 from .finviz import FinvizProvider, FinvizProviderError, company_facts
+from .fmp import FMPProvider
 from .gemini_analysis import (
     CourseMaterialError,
     GeminiAnalysisError,
@@ -60,6 +61,13 @@ provider = YFinanceProvider(
 finviz_provider = FinvizProvider(
     cache,
     peer_ttl_seconds=int(CONFIG["cache"]["peer_seconds"]),
+)
+# Render sets RENDER. The FMP terms forbid showing the data on the public site.
+fmp_provider = FMPProvider(
+    cache if isinstance(cache, SQLiteCache) else SQLiteCache(ROOT / "backend" / "data" / "market_cache.sqlite3"),
+    os.getenv("FMP_API_KEY", ""),
+    CONFIG["fmp"],
+    hosted=bool(os.getenv("RENDER")),
 )
 roic_provider = ROICProvider(
     cache,
@@ -184,7 +192,8 @@ def _fill_company_facts(raw: dict[str, Any]) -> None:
         )
 
 
-def _stock_report(symbol: str, include_analysis_data: bool = False) -> dict[str, Any]:
+def _stock_report(symbol: str, include_analysis_data: bool = False, personal: bool = False) -> dict[str, Any]:
+    """`personal` adds FMP data, which may only be shown to the owner of the key."""
     raw = provider.get_stock(symbol)
     _fill_company_facts(raw)
     if include_analysis_data:
@@ -211,11 +220,18 @@ def _stock_report(symbol: str, include_analysis_data: bool = False) -> dict[str,
         fundamentals = provider.get_analysis_fundamentals(symbol)
         raw.update(fundamentals)
         raw.setdefault("warnings", []).extend(fundamentals["fundamental_warnings"])
+    fmp: dict[str, Any] = {}
+    if personal and fmp_provider.enabled:
+        today = datetime.now(NEW_YORK).date()
+        fmp = fmp_provider.stock_facts(raw["symbol"], today) | {"economy": fmp_provider.economy(today)}
+        if raw.get("next_earnings") is None and fmp.get("next_report"):
+            raw["next_earnings"] = fmp["next_report"]["date"]
+            raw["fmp_fields"] = ["next_earnings"]
     report = analyze_stock(raw, CONFIG)
     report["weekly_history"] = complete_weekly_candles(raw["history"])
     if include_analysis_data:
         report["course_card"] = build_course_card(
-            report, report["weekly_history"], CONFIG, _card_extras(report)
+            report, report["weekly_history"], CONFIG, _card_extras(report) | {"fmp": fmp}
         )
     for field in (
         "benchmark_histories",
@@ -319,7 +335,7 @@ def prospect(
 @app.get("/api/stocks/{symbol}")
 def stock(symbol: str) -> dict[str, Any]:
     try:
-        return _stock_report(symbol, include_analysis_data=True)
+        return _stock_report(symbol, include_analysis_data=True, personal=True)
     except DataProviderError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
 

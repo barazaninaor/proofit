@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
+from io import BytesIO
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 
 import pandas as pd
 import pytest
@@ -13,7 +16,8 @@ from backend.app import technicals as ta
 from backend.app.cache import SQLiteCache
 from backend.app.course_card import build_course_card
 from backend.app.finviz import company_facts, parse_finviz_profile, parse_finviz_snapshot
-from backend.app.identity import classify, identity, position_limit
+from backend.app.fmp import FMPProvider
+from backend.app.identity import classify, identity, position_limit, is_leveraged_fund
 from backend.app.market_data import MarketDataSource
 from backend.app.provider import DataProviderError, YFinanceProvider, _profile_fields
 from backend.app.rules import analyze_stock, complete_weekly_candles
@@ -159,6 +163,48 @@ def test_finviz_fills_company_facts() -> None:
     # A past report is not a coming one, and an empty page proves nothing about dividends.
     assert "next_earnings" not in company_facts({"Earnings": "Nov 02 AMC"}, date(2026, 12, 25))
     assert company_facts({}, date(2026, 12, 25)) == {}
+
+
+def fmp_with(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answers: dict[str, Any], **kwargs: Any) -> tuple[FMPProvider, list[str]]:
+    calls: list[str] = []
+
+    def fake(request: Any, timeout: float) -> Any:
+        assert "secret" not in request.full_url
+        path = request.full_url.split("/stable/")[1]
+        calls.append(path)
+        answer = next((value for start, value in answers.items() if path.startswith(start)), 402)
+        if isinstance(answer, int):
+            raise HTTPError(request.full_url, answer, "", None, None)  # type: ignore[arg-type]
+        return BytesIO(json.dumps(answer).encode())
+
+    monkeypatch.setattr("backend.app.fmp.urlopen", fake)
+    return FMPProvider(SQLiteCache(tmp_path / "fmp.sqlite3"), "secret", CONFIG["fmp"], **kwargs), calls
+
+
+def test_fmp_fills_report_and_macro_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, calls = fmp_with(monkeypatch, tmp_path, {
+        "earnings": [{"date": "2027-02-01", "epsActual": None, "epsEstimated": 0.52, "revenueEstimated": 2.6e9}, {"date": "2026-11-02", "epsActual": 0.44}],
+        "price-target": [{"targetLow": 80, "targetMedian": 245, "targetHigh": 262}],
+        "grades": [{"strongBuy": 1, "buy": 16, "hold": 9, "sell": 3, "strongSell": 0}],
+        "economic-indicators?name=CPI": [{"date": "2026-11-01", "value": 103.0}, {"date": "2025-11-01", "value": 100.0}],
+        "economic-indicators?name=unemployment": [{"date": "2026-11-01", "value": 4}],
+    })
+    facts = provider.stock_facts("TEST", LAST) | {"economy": provider.economy(LAST)}
+    provider.stock_facts("TEST", LAST)
+    assert len(calls) == 7, "saved answers must not use up the daily calls"
+    result = card({"history": candles(rising()), "next_earnings": "2027-02-01", "target_mean_price": 100.0}, {"fmp": facts})
+    rows = {row["label"]: row for section in result["sections"] for row in section["rows"]}
+    assert rows["Economic Announcements (Macro)"]["value"] == "Inflation 3% · Unemployment 4%"
+    assert "earnings per share 0.52" in rows["Company Announcements (Micro)"]["detail"]
+    assert "17 buy, 9 hold, 3 sell" in rows["Forward Pricing (Analysts)"]["detail"]
+
+
+def test_fmp_is_off_on_the_hosted_site_and_skips_uncovered_stocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hosted, calls = fmp_with(monkeypatch, tmp_path, {}, hosted=True)
+    assert (hosted.enabled, hosted.stock_facts("TEST", LAST), hosted.economy(LAST), calls) == (False, {}, {}, [])
+    local, calls = fmp_with(monkeypatch, tmp_path, {})
+    assert local.stock_facts("TEST", LAST) == {} and local.stock_facts("TEST", LAST) == {}
+    assert len(calls) == 1
 
 
 def test_missing_short_reading_does_not_block_the_week(tmp_path: Path) -> None:
@@ -332,3 +378,46 @@ def test_quiet_stock_is_not_a_candidate() -> None:
     dull = FakeSource().universe()["DULL"]
     assert candidate_priority(dull, set(), set(), LAST, CONFIG) == 0
     assert candidate_priority(dull | {"year_high": 101.0}, set(), set(), LAST, CONFIG) > 0
+
+
+def fast_fall(sessions: int = 30) -> list[dict[str, Any]]:
+    """A base at 50 with several touches, a climb to 100, and a fall back to 50."""
+    base = [50 + 5 * abs((i % 40) - 20) / 20 for i in range(280)]
+    climb = [50 + i for i in range(1, 51)]
+    fall = [100 - 48 * i / sessions for i in range(1, sessions + 1)]
+    return candles(base + climb + fall)
+
+
+def test_fast_fall_to_old_support() -> None:
+    match = found(fast_fall())["halved"]
+    assert match["level"] == pytest.approx(50, abs=1.5)
+    assert match["cautions"]
+    # A slow fall, and a price in the middle of the climb without old support, are different cases.
+    assert "halved" not in found(fast_fall(90))
+    assert "halved" not in found(candles([20.0] * 280 + [20 + 0.8 * i for i in range(1, 101)] + [100 - 1.6 * i for i in range(1, 31)]))
+    assert "halved" not in found(candles(rising()))
+
+
+@pytest.mark.parametrize("name, category, quote_type, expected", [
+    ("Direxion Daily Semiconductor Bu", "Trading--Leveraged Equity", "ETF", True),
+    ("ProShares UltraPro QQQ", None, "ETF", True),
+    ("iShares 0-3 Month Treasury Bond ETF", "Ultrashort Bond", "ETF", False),
+    ("Ultrapro Tools 2X Inc", None, "EQUITY", False),
+])
+def test_leveraged_funds_are_recognized(name: str, category: str | None, quote_type: str, expected: bool) -> None:
+    assert is_leveraged_fund({"name": name, "fund_category": category, "quote_type": quote_type}) is expected
+
+
+@pytest.mark.parametrize("days, near", [(5, True), (14, True), (15, False), (-3, False), (None, False)])
+def test_near_report_is_the_first_warning(days: int | None, near: bool) -> None:
+    report = None if days is None else (LAST + timedelta(days=days)).isoformat()
+    result = card({"history": candles(rising()), "next_earnings": report, "sector": "Energy"})
+    rules = result["trade_rules"]
+    assert (rules["report_near"], rules["sector"], rules["leveraged"]) == (near, "Energy", False)
+    assert any("before it" in text for text in result["against"]) is near
+
+
+def test_leveraged_fund_counts_as_speculative() -> None:
+    result = card({"history": candles(rising()), "quote_type": "ETF", "fund_category": "Trading--Leveraged Equity"})
+    assert result["trade_rules"]["leveraged"] and result["trade_rules"]["speculative"]
+    assert result["against"][0].startswith("Leveraged fund")

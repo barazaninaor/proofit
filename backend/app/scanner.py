@@ -60,6 +60,8 @@ def candidate_priority(stock: dict[str, Any], shorted: set[str], growing: set[st
         score += 1
     if rising and symbol in growing and (stock["market_cap"] or 0) >= rules["growth_minimum_market_cap"]:
         score += 1
+    if abs(below_high - rules["halved_drop_percent"]) <= rules["halved_tolerance_percent"]:
+        score += 2
     # Recent movers and reverse splits hide among small share counts.
     if (stock["shares_outstanding"] or 1e12) <= rules["low_float_shares"] and (stock["market_cap"] or 0) < 1e9:
         score += 2

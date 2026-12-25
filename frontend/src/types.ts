@@ -113,6 +113,20 @@ export interface CourseCard {
   identity: { level: string; factors: string[]; score: number; known: number }
   classification: { type: string | null; reasons: string[] }
   position_limit: { percent: number; steps: string[]; minimum_risk_reward: number; minimum_target_percent: number }
+  trade_rules: {
+    days_to_report: number | null
+    report_near: boolean
+    leveraged: boolean
+    speculative: boolean
+    sector: string | null
+    maximum_sector_percent: number
+    no_entry_before_report_days: number
+    protect_from_gain_percent: number
+    protect_risk_of_gain_percent: number
+    speculative_total_percent: number
+    leveraged_horizons: string[]
+  }
+  price: number
   plan: {
     entry: number
     stop: number

@@ -46,7 +46,7 @@ export function IdeasPage({ ideas, ideasError, reloadIdeas, watchlist, toggle, g
   return (
     <div className="page home">
       <h1 className="main-title">Find Your Next Swing Idea</h1>
-      <p className="lead">After every close, 13 course screens check the US market and build your lists. Type a symbol to see its full course table.</p>
+      <p className="lead">After every close, 14 course screens check the US market and build your lists. Type a symbol to see its full course table.</p>
       <SymbolSearch onSelect={(symbol) => go('analyze', symbol)} />
       <div className="chips">
         <span>{recent.length ? 'Recent' : 'Try'}</span>

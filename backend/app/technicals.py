@@ -234,7 +234,7 @@ def _swing_points(values: np.ndarray, window: int, high: bool) -> list[int]:
     return points
 
 
-def price_levels(bars: Bars, settings: Settings) -> dict[str, list[dict[str, Any]]]:
+def price_levels(bars: Bars, settings: Settings, price: float | None = None) -> dict[str, list[dict[str, Any]]]:
     """Support and resistance zones from candle bodies, with their touches."""
     part = bars.tail(settings["level_lookback_sessions"])
     window = settings["swing_window"]
@@ -250,7 +250,7 @@ def price_levels(bars: Bars, settings: Settings) -> dict[str, list[dict[str, Any
             groups[-1].append(point)
         else:
             groups.append([point])
-    price = float(part.close[-1])
+    price = float(part.close[-1]) if price is None else price
     zones = []
     for group in groups:
         indexes = [index for _price, index in group]

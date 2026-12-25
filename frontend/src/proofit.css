@@ -58,3 +58,4 @@ td.wrap { white-space: normal; min-width: 180px; }
   .course :is(th, td) { border: 0; padding: 2px 14px; } .course th { position: static; padding-top: 12px; } .course tr { border-bottom: 1px solid #21262d; padding-bottom: 12px; } .course tr:last-child { border: 0; }
   .table-wrap th:first-child .what { min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+.editor-fields.spaced { margin-top: 18px; }

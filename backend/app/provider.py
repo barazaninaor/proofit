@@ -185,7 +185,7 @@ class YFinanceProvider:
 
     def get_stock(self, symbol: str) -> dict[str, Any]:
         symbol = symbol.strip().upper()
-        cached = self.cache.get(f"stock:v6:{symbol}")
+        cached = self.cache.get(f"stock:v7:{symbol}")
         if cached is not None:
             return cached
 
@@ -241,6 +241,7 @@ class YFinanceProvider:
             "name": info.get("shortName") or info.get("longName") or symbol,
             "exchange": info.get("exchange"),
             "quote_type": info.get("quoteType"),
+            "fund_category": info.get("category"),
             "sector": info.get("sector"),
             "industry": info.get("industry"),
             "market_cap": _number(info.get("marketCap")),
@@ -270,7 +271,7 @@ class YFinanceProvider:
                 LOGGER.warning("Yahoo Finance news search failed for %s: %s", symbol, error)
                 result["warnings"].append("News is unavailable from the current data provider.")
 
-        self.cache.set(f"stock:v6:{symbol}", result, self.stock_ttl)
+        self.cache.set(f"stock:v7:{symbol}", result, self.stock_ttl)
         return result
 
     def get_benchmark_histories(

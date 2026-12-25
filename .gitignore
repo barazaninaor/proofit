@@ -11,3 +11,6 @@ backend/data/
 # Keep supplied course source files local; they are not part of this repository.
 /*.docx
 /*.xlsx
+
+# Private chat history and recordings.
+/סווינג*/

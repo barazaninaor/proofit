@@ -71,6 +71,16 @@ ATR appears in two forms. The course formula is the 14-session range divided by
 trade plan uses the usual one, because a stop based on the smaller number would
 sit inside ordinary daily movement.
 
+### Financial Modeling Prep (local site only)
+
+With `FMP_API_KEY` in `.env`, stock pages add the next report with its
+estimates, analyst targets and ratings, and the latest inflation, unemployment
+and Fed rate. The FMP terms allow personal use only, so `fmp.py` is off on
+Render, its answers stay in the local SQLite file, and they are not sent to
+Gemini. The free plan covers mostly large companies (checked in December 2026:
+PLTR and KO yes; UPST, HAE, MU and CRWV no) and allows 250 calls a day. News, insider trades
+and the economic calendar need a paid plan.
+
 ## Peers and market movers
 
 Wikipedia's S&P 500 constituent table is synchronized into the `stocks` table

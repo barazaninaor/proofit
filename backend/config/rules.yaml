@@ -117,6 +117,13 @@ cache:
   financials_fallback_seconds: 900
   benchmark_history_seconds: 86400
 
+# Financial Modeling Prep, local site only. The free plan allows 250 calls a day.
+fmp:
+  cache_seconds: 86400
+  not_covered_seconds: 604800
+  retry_seconds: 1800
+  timeout_seconds: 15
+
 # ---------------------------------------------------------------------------
 # Course technique settings. Values marked PROPOSED are not stated in the
 # course; they turn a verbal rule into a number and can be changed here.
@@ -170,6 +177,15 @@ position_limits:
   minimum_target_percent: 10        # course: double-digit target or no trade
   stop_buffer_atr: 0.25             # PROPOSED: stop sits this far below the level
 
+# Rules repeated in the course group chat (2025-2026), not in the lessons.
+# They are working habits of the teacher and were not tested on past data.
+trade_rules:
+  no_entry_before_report_days: 14   # PROPOSED: the chat says "before the report", without a number
+  protect_from_gain_percent: 10     # PROPOSED: the chat says "after a nice rise"
+  protect_risk_of_gain_percent: 25  # chat: risk 20-25% of the gain
+  speculative_total_percent: 25     # chat: 2-5 speculative stocks above 20-25% together is too much
+  leveraged_horizons: [Days, Weeks] # chat: leveraged funds are held for days, up to a few weeks
+
 screens:
   enabled: true
   exchanges: [NMS, NYQ, NGM, NCM, ASE]
@@ -183,7 +199,7 @@ screens:
   rate_limit_pause_seconds: 45
   rate_limit_retries: 4             # waits before a scan gives up
   minimum_candles_share: 0.8        # fewer candles than this and the scan counts as failed
-  maximum_candidates: 1300
+  maximum_candidates: 1700
   keep_sessions: 90
   streak_sessions: 6                # how far back "sessions on this list" looks
   minimum_refresh_minutes: 30
@@ -206,6 +222,11 @@ screens:
   covering_near_low_percent: 35     # PROPOSED
   low_float_shares: 20000000        # course: 10-20 million
   earnings_days: 14                 # PROPOSED
+  halved_drop_percent: 50           # chat: "the 50% rule"
+  halved_tolerance_percent: 7       # PROPOSED: a fall of 43-57% counts as about half
+  halved_max_sessions: 63           # PROPOSED: the chat says "fast"; a slow fall is a different case
+  halved_support_percent: 6         # PROPOSED: how close the price must be to the old support
+  halved_support_touches: 2         # PROPOSED: "proven" support
   earnings_near_high_percent: 10    # PROPOSED
   growth_minimum_market_cap: 2000000000  # PROPOSED
 

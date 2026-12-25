@@ -1,6 +1,7 @@
 """The course "identity card": how wild is the stock, what type is it, how big can a position be."""
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import Any
 
@@ -41,6 +42,17 @@ def identity(facts: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         "speculative": len(met) >= rules["speculative_factors_min"],
         "is_new_listing": age is not None and age <= rules["ipo_days"], "listing_age_days": age,
     }
+
+
+LEVERAGED_NAME = re.compile(r"\b[1-4](\.\d+)?x\b|\bultrapro\b|\bleveraged\b|\binverse\b", re.IGNORECASE)
+
+
+def is_leveraged_fund(stock: dict[str, Any]) -> bool:
+    """Funds that multiply or reverse the daily change of an index or a stock."""
+    if stock.get("quote_type") != "ETF":
+        return False
+    category = str(stock.get("fund_category") or "")
+    return category.startswith("Trading--") or bool(LEVERAGED_NAME.search(str(stock.get("name") or "")))
 
 
 def classify(facts: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:

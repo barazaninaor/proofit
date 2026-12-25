@@ -10,7 +10,7 @@ from datetime import date
 from typing import Any
 
 from . import technicals as ta
-from .identity import classify, identity, position_limit
+from .identity import classify, identity, is_leveraged_fund, position_limit
 from .setups import detect_setups, trend_name
 
 Row = dict[str, Any]
@@ -57,6 +57,40 @@ def part(label: str, value: float | None) -> dict[str, Any]:
 def _headlines(news: list[dict[str, Any]], words: list[str]) -> list[dict[str, Any]]:
     pattern = re.compile(r"\b(" + "|".join(re.escape(word) for word in words) + r")\b", re.IGNORECASE)
     return [item for item in news if pattern.search(item.get("title") or "")]
+
+
+def _fmp_notes(fmp: dict[str, Any], shown_date: str | None) -> tuple[str, str]:
+    """Texts that FMP adds to the report row and to the analyst row."""
+    report, targets, grades = fmp.get("next_report") or {}, fmp.get("targets") or {}, fmp.get("grades") or {}
+    expected = [text for text, value in (
+        (f"earnings per share {report.get('eps_estimate')}", report.get("eps_estimate")),
+        (f"revenue {money(report.get('revenue_estimate'))}", report.get("revenue_estimate")),
+    ) if value is not None]
+    notes = [f" Expected: {', '.join(expected)} (FMP)."] if expected else []
+    if report and shown_date and report["date"] != shown_date:
+        notes.append(f" FMP shows {report['date']}.")
+    analysts = ""
+    if targets.get("median") is not None:
+        analysts += f" FMP targets: median {money(targets['median'])}, from {money(targets.get('low'))} to {money(targets.get('high'))}."
+    if sum(grades.values()):
+        analysts += f" FMP ratings: {grades['buy']} buy, {grades['hold']} hold, {grades['sell']} sell."
+    return "".join(notes), analysts
+
+
+def _economy_row(economy: dict[str, Any]) -> dict[str, Any]:
+    labels = (("inflation", "Inflation"), ("unemployment", "Unemployment"), ("fed_rate", "Fed rate"))
+    known = [(label, economy[name]) for name, label in labels if economy.get(name)]
+    links = [
+        {"title": "Federal Reserve meeting calendar", "url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"},
+        {"title": "Inflation and jobs report calendar", "url": "https://www.bls.gov/schedule/"},
+    ]
+    if not known:
+        return row("Economic Announcements (Macro)", None, "No free data source is connected. Check the dates of interest rate decisions, inflation and jobs reports.", links=links)
+    return row(
+        "Economic Announcements (Macro)", " · ".join(f"{label} {item['value']:g}%" for label, item in known),
+        f"Latest monthly readings, {max(item['month'] for _label, item in known)}. The dates of coming announcements are not included, so check the calendars.",
+        source="Financial Modeling Prep", links=links,
+    )
 
 
 def _earnings_turn(quarters: list[dict[str, Any]], years: list[dict[str, Any]]) -> tuple[str | None, str, str]:
@@ -173,6 +207,8 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
     yahoo, candles = "Yahoo Finance", "Completed daily candles"
 
     def origin(field: str) -> str:
+        if field in (stock.get("fmp_fields") or []):
+            return "Financial Modeling Prep"
         return "Finviz" if field in (stock.get("finviz_fields") or []) else yahoo
 
 
@@ -254,6 +290,8 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
     gurus = [f"{g['name']} ({h['name']})" for g in config["gurus"] for h in holders if g["fund"].lower() in h["name"].lower()]
     rising_holders = [h for h in holders if (h["change_percent"] or 0) > 0]
     buys, sells = [t for t in insiders if t["side"] == "buy"], [t for t in insiders if t["side"] == "sell"]
+    fmp = extras.get("fmp") or {}
+    report_note, analyst_note = _fmp_notes(fmp, facts["next_earnings"])
     acquisition = _headlines(news, config["headline_keywords"]["acquisition"])
     management = _headlines(news, config["headline_keywords"]["management"])
     change = stock.get("short_change_percent")
@@ -274,10 +312,9 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
         row("Short Balance", None if short is None else f"{short:.1f}% of float",
             f"Days to cover: {stock['days_to_cover'] if stock.get('days_to_cover') is not None else NA}. Shares short changed {pct(change)} in a month. Reported {stock.get('short_date') or NA}." + (f" {len(snapshots)} weekly readings saved." if len(snapshots) > 1 else ""),
             "watch" if (short or 0) >= criteria["short_percent_float_watch"] else "info", origin("short_percent_float")),
-        row("Company Announcements (Micro)", None if days_to_report is None else f"Reports on {facts['next_earnings']}", "" if days_to_report is None else f"In {days_to_report} days. The date may be an estimate.",
+        row("Company Announcements (Micro)", None if days_to_report is None else f"Reports on {facts['next_earnings']}", "" if days_to_report is None else f"In {days_to_report} days. The date may be an estimate." + report_note,
             "watch" if days_to_report is not None and days_to_report <= screens["earnings_days"] else "info", origin("next_earnings")),
-        row("Economic Announcements (Macro)", None, "No free data source is connected. Check the dates of interest rate decisions, inflation and jobs reports.", links=[
-            {"title": "Federal Reserve meeting calendar", "url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"}]),
+        _economy_row(fmp.get("economy") or {}),
     ]
 
     allocation = [
@@ -305,7 +342,7 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
         row("Position Against the Main Trend Line", None if not line else f"{pct(line['distance_percent'])} from the line",
             f"Weekly line since {line['since']}, rising {line['yearly_slope_percent']:.0f}% a year." if line else "No rising weekly line with two or more lows.", "info" if not line else "good" if line["distance_percent"] >= 0 else "watch", "Weekly candles"),
         row("Forward Pricing (Analysts)", None if target is None else f"${target:,.2f} ({pct(target_change)})",
-            ("The average target of the analysts." if stock.get("analyst_count") is None else f"{stock['analyst_count']:.0f} analysts, from {money(stock.get('target_low_price'))} to {money(stock.get('target_high_price'))}.") + f" Forward P/E: {stock['forward_pe'] if stock.get('forward_pe') is None else round(stock['forward_pe'], 1)}.".replace("None", NA), source=origin("target_mean_price")),
+            ("The average target of the analysts." if stock.get("analyst_count") is None else f"{stock['analyst_count']:.0f} analysts, from {money(stock.get('target_low_price'))} to {money(stock.get('target_high_price'))}.") + f" Forward P/E: {stock['forward_pe'] if stock.get('forward_pe') is None else round(stock['forward_pe'], 1)}.".replace("None", NA) + analyst_note, source=origin("target_mean_price")),
         row("Forward Pricing (Yours)", None, "Set your target in the trade plan.", "user", "You", plan_key="target"),
     ]
 
@@ -352,8 +389,11 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
         {"id": "timing", "title": "Timing and Potential", "rows": timing},
         {"id": "strategy", "title": "Strategy", "rows": strategy},
     ]
+    habits = config["trade_rules"]
+    leveraged = is_leveraged_fund(stock)
+    report_near = days_to_report is not None and days_to_report <= habits["no_entry_before_report_days"]
     supports = [text for text, met in [
-        *[(f"{s['title']}: {s['headline'][0].lower() + s['headline'][1:]}", True) for s in setups if s["id"] not in ("earnings", "ipo", "reverse-split")],
+        *[(f"{s['title']}: {s['headline'][0].lower() + s['headline'][1:]}", True) for s in setups if s["id"] not in ("earnings", "ipo", "reverse-split", "halved")],
         ("Weekly and daily charts both rise", bool(weekly_structure and weekly_structure["trend"] == "Rising" and daily_trend == "Rising")),
         (f"Volume was {volume}× the average", (volume or 0) >= 2),
         ("Trades within 3% of its all-time high", (from_top or -99) >= -3),
@@ -361,14 +401,15 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
         (f"Reward is {plan['risk_reward'] if plan else 0}× the risk at the reference levels", bool(tested_target and plan and (plan["risk_reward"] or 0) >= 2)),
     ] if met]
     against = [text for text, met in [
+        ("Leveraged fund: it resets every day, so it is held for days or a few weeks", leveraged),
+        (f"Reports in {days_to_report} days: do not open a swing trade before it, and take profit on an open one", report_near),
         ("The daily trend is falling", daily_trend == "Falling"),
         ("The weekly swings are falling", bool(weekly_structure and weekly_structure["trend"] == "Falling")),
         ("Lost the whole advance of the last year" if (retraced or 0) > 100 else f"Gave back {retraced or 0:.0f}% of the advance, more than half", bool(fib and fib["trend_cancelled"])),
-        (f"Reports in {days_to_report} days", days_to_report is not None and days_to_report <= screens["earnings_days"]),
         ("Reward is smaller than the risk at the reference levels", bool(plan and plan["risk_reward"] is not None and plan["risk_reward"] < 1)),
         ("Average volume is below 250K", average_volume is not None and average_volume < criteria["average_volume_3m_min"]),
         (f"{profile['level']} stock: {', '.join(f[0].lower() + f[1:] for f in profile['factors'][:3])}", profile["speculative"]),
-        *[(caution, True) for s in setups if s["id"] in ("ipo", "reverse-split") for caution in s["cautions"]],
+        *[(caution, True) for s in setups if s["id"] in ("ipo", "reverse-split", "halved") for caution in s["cautions"]],
     ] if met]
     rows = [r for section in sections for r in section["rows"]]
     return {
@@ -378,5 +419,10 @@ def build_course_card(stock: dict[str, Any], weekly_history: list[dict[str, Any]
         "total": len(rows),
         "supports": supports[:3], "against": against[:3],
         "setups": setups, "identity": profile, "classification": kind, "position_limit": limit,
-        "plan": plan, "levels": levels, "atr": atr, "as_of": as_of,
+        "trade_rules": {
+            "days_to_report": days_to_report, "report_near": report_near, "leveraged": leveraged,
+            "speculative": profile["speculative"] or leveraged, "sector": stock.get("sector"),
+            "maximum_sector_percent": config["portfolio_risk"]["maximum_sector_allocation_percent"], **habits,
+        },
+        "price": ta.rounded(price), "plan": plan, "levels": levels, "atr": atr, "as_of": as_of,
     }
